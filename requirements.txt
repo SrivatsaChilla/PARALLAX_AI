@@ -1,0 +1,12 @@
+streamlit
+google-genai
+groq
+python-dotenv
+yfinance
+nba_api
+numpy
+scikit-learn
+pandas
+plotly
+pydantic
+supabase

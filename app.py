@@ -1,0 +1,456 @@
+import streamlit as st
+import streamlit.components.v1 as components
+import time, os, numpy as np, pandas as pd, plotly.graph_objects as go
+from datetime import datetime, timezone
+from first_agent import (route_query, resolve_ticker, supabase_client,
+                         prepare_stocks_context, run_stocks_judge, call_debate_agent,
+                         prepare_nba_context, run_nba_judge)
+
+st.set_page_config(page_title="EDGE//ANALYST", page_icon="◆", layout="wide", initial_sidebar_state="auto")
+with open("styles.css") as f:
+    st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+# Viewport meta for proper mobile rendering
+st.markdown('<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">', unsafe_allow_html=True)
+
+H = lambda html: st.markdown(html, unsafe_allow_html=True)
+
+def step_html(status, text):
+    return f'<div class="pstep"><span class="pdot {status}"></span> {text}</div>'
+
+def make_chart(fig, **kw):
+    d = dict(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(showgrid=False, color="#3f3f46", tickfont=dict(family="Inter", color="#a1a1aa")),
+        yaxis=dict(showgrid=False, color="#3f3f46", tickfont=dict(family="Inter", color="#a1a1aa")),
+        margin=dict(l=40,r=20,t=40,b=30), font=dict(family="Inter", color="#fafafa", size=11),
+        hoverlabel=dict(bgcolor="#18181b", bordercolor="#38bdf8",
+            font=dict(family="Inter", color="#fafafa", size=12)))
+    d.update(kw); fig.update_layout(**d)
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+def render_gauge(score, label="AI SCORE"):
+    color = "#22c55e" if score >= 65 else "#f59e0b" if score >= 40 else "#ef4444"
+    fig = go.Figure(go.Pie(values=[score, 100-score], hole=0.78,
+        marker=dict(colors=[color, "rgba(255,255,255,0.03)"]),
+        textinfo="none", hoverinfo="skip", sort=False, direction="clockwise"))
+    fig.update_layout(showlegend=False, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        margin=dict(l=10,r=10,t=10,b=10), height=200, width=200,
+        annotations=[dict(text=f"<b>{score}</b>", x=0.5, y=0.55, font_size=36,
+                          font_color=color, font_family="JetBrains Mono", showarrow=False),
+                     dict(text=label, x=0.5, y=0.38, font_size=10,
+                          font_color="#52525b", font_family="JetBrains Mono", showarrow=False)])
+    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+def render_alpha_bar(label, value):
+    value = max(0, min(100, value))
+    color = "#22c55e" if value >= 65 else "#f59e0b" if value >= 40 else "#ef4444"
+    H(f'<div class="alpha-row"><div class="alpha-label">{label}</div>'
+      f'<div class="alpha-value" style="color:{color}">{value}</div></div>'
+      f'<div class="alpha-bar-track"><div class="alpha-bar-fill" style="width:{value}%;background:{color}"></div></div>')
+
+def debate_msg(agent, round_label, text):
+    icons = {"BULL": "▲", "BEAR": "▼", "JUDGE": "⚖"}
+    css = agent.lower()
+    return (f'<div class="debate-msg {css}">'
+            f'<div class="debate-msg-header">{icons.get(agent,"")} {agent} — {round_label}</div>'
+            f'<div class="debate-msg-body">{text}</div></div>')
+
+def typing_html(agent):
+    return f'<div class="debate-typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span> {agent} is thinking…</div>'
+
+def auto_scroll():
+    components.html('<script>window.parent.document.querySelector(".main")'
+        '.scrollTo({top:window.parent.document.querySelector(".main").scrollHeight,behavior:"smooth"});</script>', height=0)
+
+if "history" not in st.session_state:
+    st.session_state.history = []
+if "mode" not in st.session_state:
+    st.session_state.mode = "equities"
+if "depth_mode" not in st.session_state:
+    st.session_state.depth_mode = "regular"
+
+# ─── SIDEBAR ───
+with st.sidebar:
+    st.markdown("### EDGE//ANALYST")
+    page = st.radio("nav", ["NEW ANALYSIS", "LEADERBOARD"], label_visibility="collapsed")
+    st.markdown("---")
+    if page == "NEW ANALYSIS":
+        st.markdown("### QUERY LOG")
+        if st.session_state.history:
+            for e in reversed(st.session_state.history[-10:]):
+                tag = "[STK]" if e["domain"] == "stocks" else "[NBA]"
+                st.markdown(f"`{tag}` **{e['subject']}** — _{e['query'][:50]}_")
+        else:
+            st.markdown("_no queries logged_")
+    st.markdown("---\n### RUNTIME\nGroq · Gemini · yFinance · nba_api · Supabase")
+
+# ════════════════════════════════════════
+#  NEW ANALYSIS
+# ════════════════════════════════════════
+if page == "NEW ANALYSIS":
+    # ─── HEADER ───
+    mode = st.session_state.mode
+    H('<div class="header-bar"><div class="header-logo">EDGE<span>//</span>ANALYST <span>v4.0</span></div></div>')
+    selected_mode = st.radio(
+        "mode_toggle", ["equities", "sports"],
+        index=0 if mode == "equities" else 1,
+        horizontal=True, label_visibility="collapsed",
+        key="mode_radio"
+    )
+    if selected_mode != mode:
+        st.session_state.mode = selected_mode
+        st.rerun()
+    mode = st.session_state.mode
+
+    H('<div style="border-bottom:1px solid #27272a;margin-bottom:1rem"></div>')
+
+    # ─── SUGGESTION CHIPS ───
+    if mode == "equities":
+        EXAMPLES = {"Analyze NVDA": "Analyze Nvidia's current position and outlook",
+                    "TSLA outlook": "What's the bull vs bear case for Tesla?",
+                    "AAPL earnings": "Break down Apple's earnings potential"}
+        placeholder = "Initialize debate: e.g., Analyze NVDA before earnings..."
+    else:
+        EXAMPLES = {"Lakers analysis": "Analyze the Lakers' current form and win probability",
+                    "Celtics chances": "What are the Celtics' chances in their next game?",
+                    "Thunder outlook": "Break down the Thunder's playoff outlook"}
+        placeholder = "Initialize debate: e.g., Analyze the Lakers' chances..."
+
+    def _set(q): st.session_state["query_input"]=q; st.session_state["auto_run"]=True
+    cols = st.columns(len(EXAMPLES))
+    for i,(l,q) in enumerate(EXAMPLES.items()):
+        with cols[i]: st.button(l, key=f"ex_{i}", use_container_width=True, on_click=_set, args=(q,), type="secondary")
+
+    # ─── TERMINAL INPUT ───
+    user_query = st.text_input("query", key="query_input", label_visibility="collapsed",
+                               placeholder=placeholder)
+
+    # ─── DEPTH MODE TOGGLE ───
+    depth_col1, depth_col2 = st.columns([5, 5])
+    with depth_col1:
+        depth_mode = st.radio(
+            "analysis_depth", ["regular", "deep"],
+            index=0 if st.session_state.depth_mode == "regular" else 1,
+            horizontal=True, label_visibility="collapsed",
+            key="depth_radio",
+            format_func=lambda x: "⚡ Regular" if x == "regular" else "🔬 Deep Dive"
+        )
+        st.session_state.depth_mode = depth_mode
+    with depth_col2:
+        badge_cls = "regular" if depth_mode == "regular" else "deep"
+        badge_txt = "FAST · 2-SENTENCE ROUNDS" if depth_mode == "regular" else "COMPREHENSIVE · MULTI-PARAGRAPH"
+        H(f'<div class="depth-toggle-row"><span class="depth-badge {badge_cls}">{badge_txt}</span></div>')
+
+    run_clicked = st.button("INITIALIZE DEBATE  →", use_container_width=True, key="analyze_btn", type="primary")
+    auto_run = st.session_state.pop("auto_run", False)
+    should_run = (run_clicked or auto_run) and user_query
+
+    if should_run:
+        H('<hr class="divider">')
+        s1 = st.empty()
+        s1.markdown(step_html("run", "Classifying query…"), unsafe_allow_html=True)
+        time.sleep(0.3)
+        route = route_query(user_query)
+        domain, subject = route["domain"], route["subject"]
+        s1.markdown(step_html("done", f"Classified as <b>{domain.upper()}</b> — subject: <b>{subject}</b>"), unsafe_allow_html=True)
+
+        # ════════ STOCKS ════════
+        if domain == "stocks":
+            s2 = st.empty()
+            s2.markdown(step_html("run", "Resolving ticker…"), unsafe_allow_html=True)
+            ticker = resolve_ticker(subject)
+            s2.markdown(step_html("done", f"Ticker: <b>{ticker}</b>"), unsafe_allow_html=True)
+
+            s3 = st.empty()
+            s3.markdown(step_html("run", f"Fetching data for {ticker}…"), unsafe_allow_html=True)
+            ctx = prepare_stocks_context(ticker)
+            if ctx.get("error"):
+                s3.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
+                H(f'<div class="err-card"><strong>[ERR]</strong> {ctx["summary"]}</div>')
+                auto_scroll(); st.stop()
+            s3.markdown(step_html("done", "Data loaded"), unsafe_allow_html=True)
+            st.session_state.history.append({"domain":"stocks","subject":ticker,"query":user_query})
+
+            col_main, col_side = st.columns([7, 3])
+
+            with col_main:
+                raw = ctx.get("price_history", [])
+                if raw:
+                    df = pd.DataFrame(raw); df["Date"] = pd.to_datetime(df["Date"])
+                    x = np.arange(len(df))
+                    slope, intercept = np.polyfit(x, df["Close"].values, 1)
+                    fd = pd.bdate_range(df["Date"].iloc[-1]+pd.Timedelta(days=1), periods=7)
+                    fx = np.arange(len(df), len(df)+7); fc = slope*fx+intercept
+                    rs = np.std(df["Close"].values-(slope*x+intercept)); sp = rs*np.sqrt(np.arange(1,8))
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(x=df["Date"],y=df["Close"],mode="lines",name="CLOSE",
+                        line=dict(color="#38bdf8",width=2),fill="tozeroy",fillcolor="rgba(56,189,248,0.04)"))
+                    fig.add_trace(go.Scatter(x=list(fd),y=(fc+sp).tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
+                    fig.add_trace(go.Scatter(x=list(fd),y=(fc-sp).tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(56,189,248,0.06)",showlegend=False,hoverinfo="skip"))
+                    fig.add_trace(go.Scatter(x=[df["Date"].iloc[-1]]+list(fd),y=[df["Close"].iloc[-1]]+fc.tolist(),
+                        mode="lines",name="FORECAST",line=dict(color="#a1a1aa",width=1.5,dash="dot")))
+                    fig.add_vline(x=df["Date"].iloc[-1],line_dash="dash",line_color="rgba(255,255,255,0.06)",line_width=1)
+                    make_chart(fig, title=dict(text="30D PRICE + 7D FORECAST",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
+                        yaxis=dict(showgrid=False,tickprefix="$",tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
+                        height=340,showlegend=True,legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)",orientation="h",yanchor="bottom",y=1.02,xanchor="right",x=1))
+
+                H('<div class="debate-live-panel"><div class="side-section-title">LIVE DEBATE</div>')
+                ds = ctx["data_summary"] + ctx["vol_summary"]
+                name = ctx["name"]
+                dm = depth_mode  # "regular" or "deep"
+                tech = ctx.get("technicals", {})
+
+                # Inject computed technicals into the data block the debaters see
+                tech_line = (f"\nTechnical Indicators (computed):\n"
+                             f"  RSI-14: {tech.get('rsi_14', 'N/A')}\n"
+                             f"  Momentum Score: {tech.get('alpha_factors', {}).get('momentum', 'N/A')}/100\n"
+                             f"  Valuation Score: {tech.get('alpha_factors', {}).get('valuation', 'N/A')}/100\n"
+                             f"  Annualized Volatility: {tech.get('annualized_vol', 'N/A')}%\n"
+                             f"  GBM Projections: 1D={tech.get('projections', {}).get('one_day', 'N/A')} "
+                             f"1W={tech.get('projections', {}).get('one_week', 'N/A')} "
+                             f"1Y={tech.get('projections', {}).get('one_year', 'N/A')}")
+                ds += tech_line
+
+                if dm == "deep":
+                    r1_instr = (f'Provide a comprehensive 2-to-3 paragraph analysis. '
+                                f'Structure: (1) open with your thesis, (2) cite at least 4 specific data points from above '
+                                f'(price, P/E, RSI, 52-week range, market cap, 30-day change, volatility, sector), '
+                                f'(3) close with your conviction level. Be thorough.')
+                    r2_instr = (f'Provide a comprehensive 2-to-3 paragraph rebuttal. '
+                                f'Directly address each of your opponent\'s data points, explain why they\'re misleading, '
+                                f'and cite at least 2 additional numbers from the data they overlooked. Be thorough.')
+                else:
+                    r1_instr = (f'Give a 2-sentence argument. '
+                                f'You MUST cite at least 2 specific numbers from the data above (including RSI or volatility). '
+                                f'No vague claims — every sentence must reference a concrete figure. Only output your argument.')
+                    r2_instr = (f'Write a 2-sentence rebuttal. Directly counter your opponent\'s specific claims using data. '
+                                f'Reference at least 1 specific number they ignored. Only output your rebuttal.')
+
+                slot1 = st.empty()
+                slot1.markdown(typing_html("Bull"), unsafe_allow_html=True)
+                bull_r1 = call_debate_agent(
+                    f'You are The Bull — a senior growth analyst bullish on {name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'Rules: Argue why {name} is a BUY right now. {r1_instr}',
+                    "🟢 Bull", depth_mode=dm)
+                slot1.markdown(debate_msg("BULL","Round 1",bull_r1.strip()), unsafe_allow_html=True)
+
+                slot2 = st.empty()
+                slot2.markdown(typing_html("Bear"), unsafe_allow_html=True)
+                bear_r1 = call_debate_agent(
+                    f'You are The Bear — a senior risk analyst skeptical of {name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'Rules: Argue why {name} should be SOLD or AVOIDED. {r1_instr}',
+                    "🔴 Bear", depth_mode=dm)
+                slot2.markdown(debate_msg("BEAR","Round 1",bear_r1.strip()), unsafe_allow_html=True)
+
+                slot3 = st.empty()
+                slot3.markdown(typing_html("Bull"), unsafe_allow_html=True)
+                bull_r2 = call_debate_agent(
+                    f'You are The Bull defending {name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'The Bear just argued: "{bear_r1.strip()}"\n\n'
+                    f'Rules: {r2_instr}',
+                    "🟢 Bull R2", depth_mode=dm)
+                slot3.markdown(debate_msg("BULL","Rebuttal",bull_r2.strip()), unsafe_allow_html=True)
+
+                slot4 = st.empty()
+                slot4.markdown(typing_html("Bear"), unsafe_allow_html=True)
+                bear_r2 = call_debate_agent(
+                    f'You are The Bear attacking {name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'The Bull just rebutted: "{bull_r2.strip()}"\n\n'
+                    f'Rules: {r2_instr}',
+                    "🔴 Bear R2", depth_mode=dm)
+                slot4.markdown(debate_msg("BEAR","Rebuttal",bear_r2.strip()), unsafe_allow_html=True)
+
+                slot5 = st.empty()
+                slot5.markdown(typing_html("Judge"), unsafe_allow_html=True)
+                result = run_stocks_judge(ctx, user_query,
+                    bull_args=[bull_r1.strip(), bull_r2.strip()],
+                    bear_args=[bear_r1.strip(), bear_r2.strip()])
+                slot5.markdown(debate_msg("JUDGE","Final Ruling",result["summary"]), unsafe_allow_html=True)
+                H('</div>')
+
+            with col_side:
+                conf_str = result.get("confidence","50%").replace("%","")
+                try: conf_val = int(float(conf_str))
+                except: conf_val = 50
+                H('<div class="gauge-section">'); render_gauge(conf_val, "CONFIDENCE"); H('</div>')
+                H(f'<div class="verdict-badge">{result["verdict"]}</div>')
+                proj = result.get("projections",{})
+                if any(v!="N/A" for v in proj.values()):
+                    H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(GBM drift model)</span></div>')
+                    for k,lb in [("one_day","1-Day"),("one_week","1-Week"),("one_year","1-Year")]:
+                        v=proj.get(k,"N/A"); c="#22c55e" if v.startswith("+") else "#ef4444" if v.startswith("-") else "#a1a1aa"
+                        H(f'<div class="proj-row"><span class="proj-label">{lb}</span><span style="color:{c};font-weight:600">{v}</span></div>')
+                alpha = result.get("alpha_factors",{})
+                H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
+                render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
+                render_alpha_bar("Valuation", alpha.get("valuation",50))
+                render_alpha_bar("Sentiment", alpha.get("sentiment",50))
+                if tech.get("annualized_vol"):
+                    H(f'<div class="side-section-title">RISK</div>')
+                    H(f'<div class="proj-row"><span class="proj-label">Ann. Volatility</span>'
+                      f'<span style="color:#f59e0b;font-weight:600">{tech["annualized_vol"]}%</span></div>')
+
+        # ════════ NBA ════════
+        elif domain == "sports":
+            s2 = st.empty()
+            s2.markdown(step_html("run", f"Fetching NBA data for {subject}…"), unsafe_allow_html=True)
+            ctx = prepare_nba_context(subject)
+            if ctx.get("error"):
+                s2.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
+                H(f'<div class="err-card"><strong>[ERR]</strong> {ctx["summary"]}</div>')
+                auto_scroll(); st.stop()
+            s2.markdown(step_html("done", f"Data loaded for <b>{ctx['team_name']}</b>"), unsafe_allow_html=True)
+            st.session_state.history.append({"domain":"sports","subject":subject,"query":user_query})
+
+            team_name = ctx["team_name"]
+            col_main, col_side = st.columns([7, 3])
+
+            with col_main:
+                raw = ctx.get("game_log_data",[])
+                if raw:
+                    df = pd.DataFrame(raw)
+                    at,ao = df["Team_PTS"].mean(), df["Opp_PTS"].mean()
+                    fig = go.Figure()
+                    fig.add_trace(go.Bar(x=df["Date"],y=df["Team_PTS"],name=team_name.upper(),marker_color="#38bdf8"))
+                    fig.add_trace(go.Bar(x=df["Date"],y=df["Opp_PTS"],name="OPPONENT",marker_color="rgba(255,255,255,0.06)"))
+                    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[at],marker_color="rgba(56,189,248,0.15)",marker_line=dict(color="#38bdf8",width=1.5),showlegend=False))
+                    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[ao],marker_color="rgba(255,255,255,0.03)",marker_line=dict(color="rgba(255,255,255,0.1)",width=1.5),showlegend=False))
+                    fig.add_hline(y=at+ao,line_dash="dash",line_color="#a1a1aa",
+                        annotation_text=f"O/U {at+ao:.0f}",annotation_position="top left",
+                        annotation_font=dict(color="#a1a1aa",size=11,family="JetBrains Mono"))
+                    make_chart(fig, title=dict(text="RECENT GAMES + PROJECTION",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
+                        barmode="stack",height=340,yaxis=dict(showgrid=False,title="POINTS",
+                        titlefont=dict(family="JetBrains Mono",size=11,color="#52525b"),tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
+                        legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)"))
+
+                H('<div class="debate-live-panel"><div class="side-section-title">LIVE DEBATE</div>')
+                ds = ctx["data_summary"]
+                dm = depth_mode
+
+                if dm == "deep":
+                    r1_instr = (f'Provide a comprehensive 2-to-3 paragraph analysis. '
+                                f'Structure: (1) open with your thesis, (2) cite at least 4 specific stats from above '
+                                f'(point totals, W/L record, FG%, specific game scores, standings, point differentials), '
+                                f'(3) discuss matchup or schedule factors. Be thorough.')
+                    r2_instr = (f'Provide a comprehensive 2-to-3 paragraph rebuttal. '
+                                f'Directly address each of your opponent\'s stats, explain why they\'re misleading, '
+                                f'and cite at least 2 additional data points they overlooked. Be thorough.')
+                else:
+                    r1_instr = (f'Give a 2-sentence argument. '
+                                f'You MUST cite at least 2 specific stats from the data. '
+                                f'No vague claims — every sentence must reference a concrete number. Only output your argument.')
+                    r2_instr = (f'Write a 2-sentence rebuttal. Directly counter your opponent\'s specific claims with data. '
+                                f'Reference at least 1 specific stat they ignored. Only output your rebuttal.')
+
+                slot1 = st.empty()
+                slot1.markdown(typing_html("Bull"), unsafe_allow_html=True)
+                bull_r1 = call_debate_agent(
+                    f'You are The Bull — an NBA analyst optimistic about {team_name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'Rules: Argue why {team_name} WILL WIN their next game. {r1_instr}',
+                    "🟢 Bull", depth_mode=dm)
+                slot1.markdown(debate_msg("BULL","Round 1",bull_r1.strip()), unsafe_allow_html=True)
+
+                slot2 = st.empty()
+                slot2.markdown(typing_html("Bear"), unsafe_allow_html=True)
+                bear_r1 = call_debate_agent(
+                    f'You are The Bear — an NBA analyst skeptical of {team_name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'Rules: Argue why {team_name} WILL LOSE their next game. {r1_instr}',
+                    "🔴 Bear", depth_mode=dm)
+                slot2.markdown(debate_msg("BEAR","Round 1",bear_r1.strip()), unsafe_allow_html=True)
+
+                slot3 = st.empty()
+                slot3.markdown(typing_html("Bull"), unsafe_allow_html=True)
+                bull_r2 = call_debate_agent(
+                    f'You are The Bull defending {team_name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'The Bear just argued: "{bear_r1.strip()}"\n\n'
+                    f'Rules: {r2_instr}',
+                    "🟢 Bull R2", depth_mode=dm)
+                slot3.markdown(debate_msg("BULL","Rebuttal",bull_r2.strip()), unsafe_allow_html=True)
+
+                slot4 = st.empty()
+                slot4.markdown(typing_html("Bear"), unsafe_allow_html=True)
+                bear_r2 = call_debate_agent(
+                    f'You are The Bear attacking {team_name}.\n'
+                    f'LIVE DATA:\n{ds}\n\n'
+                    f'The Bull just rebutted: "{bull_r2.strip()}"\n\n'
+                    f'Rules: {r2_instr}',
+                    "🔴 Bear R2", depth_mode=dm)
+                slot4.markdown(debate_msg("BEAR","Rebuttal",bear_r2.strip()), unsafe_allow_html=True)
+
+                slot5 = st.empty()
+                slot5.markdown(typing_html("Judge"), unsafe_allow_html=True)
+                result = run_nba_judge(ctx, user_query, [bull_r1.strip(),bull_r2.strip()], [bear_r1.strip(),bear_r2.strip()])
+                slot5.markdown(debate_msg("JUDGE","Final Ruling",result["summary"]), unsafe_allow_html=True)
+                H('</div>')
+
+            with col_side:
+                wp = int(result.get("win_probability",0)*100)
+                H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
+                H(f'<div class="verdict-badge">{result["verdict"]}</div>')
+                todays = ctx.get("todays_game","")
+                standing = ctx.get("standing","")
+                if todays and todays != "No game scheduled today.":
+                    H(f'<div class="info-badge game-badge">GAME · {todays}</div>')
+                if standing and standing != "Standing unavailable.":
+                    H(f'<div class="info-badge standing-badge">RANK · {standing}</div>')
+                alpha = result.get("alpha_factors",{})
+                H('<div class="side-section-title">ALPHA FACTORS</div>')
+                render_alpha_bar("Offense", alpha.get("offense",50))
+                render_alpha_bar("Defense", alpha.get("defense",50))
+                render_alpha_bar("Matchup", alpha.get("matchup",50))
+
+        # ════════ OUT OF SCOPE ════════
+        elif domain == "out_of_scope":
+            s1.markdown(step_html("done",'<b>OUT OF SCOPE</b>'), unsafe_allow_html=True)
+            H("""<div class="scope-card"><div class="scope-title">Outside Operational Scope</div>
+                <div class="scope-body">This terminal covers <b>Financial Markets</b> and <b>NBA Analytics</b> only.</div>
+                <div class="scope-tags"><span class="scope-tag">[STK] Equities</span><span class="scope-tag">[NBA] Basketball</span></div></div>""")
+        else:
+            H('<div class="err-card">[ERR] Unexpected routing error.</div>')
+        auto_scroll()
+
+    elif run_clicked and not user_query:
+        H('<div class="warn-card">[!!] Empty query — pick an example above or type your own.</div>')
+
+# ════════════════════════════════════════
+#  LEADERBOARD
+# ════════════════════════════════════════
+elif page == "LEADERBOARD":
+    H("""<div class="lb-hero"><div class="hero-badge">AGENTIC TRUTH LOOP</div>
+        <div class="lb-hero-title">ACCURACY//LEADERBOARD</div>
+        <div class="lb-hero-sub">How often is the terminal actually right?</div></div>""")
+    graded_rows, all_rows = [], []
+    if supabase_client:
+        try:
+            graded_rows = (supabase_client.table("predictions").select("*").not_.is_("actual_result","null").order("created_at",desc=True).execute()).data or []
+            all_rows = (supabase_client.table("predictions").select("id,actual_result").execute()).data or []
+        except Exception as e:
+            H(f'<div class="err-card">[ERR] {e}</div>')
+    pending = sum(1 for r in all_rows if r.get("actual_result") is None)
+    if not graded_rows:
+        H(f'<div class="lb-empty"><div class="lb-empty-title">No Graded Predictions</div><div class="lb-empty-body">Run <code>python grader.py</code>. {pending} pending.</div></div>')
+    else:
+        total=len(graded_rows); wins=sum(1 for r in graded_rows if r["actual_result"] is True); losses=total-wins
+        acc=(wins/total*100) if total>0 else 0
+        H(f'<div class="lb-acc-card"><div class="lb-acc-label">Agent Accuracy</div><div class="lb-acc-value">{acc:.1f}%</div><div class="lb-acc-sub">{wins}/{total} correct</div></div>')
+        c1,c2,c3=st.columns(3)
+        with c1: H(f'<div class="lb-stat-card"><div class="lb-stat-num">{total}</div><div class="lb-stat-label">Graded</div></div>')
+        with c2: H(f'<div class="lb-stat-card"><div class="lb-stat-num wins">{wins}</div><div class="lb-stat-label">Hits</div></div>')
+        with c3: H(f'<div class="lb-stat-card"><div class="lb-stat-num losses">{losses}</div><div class="lb-stat-label">Misses</div></div>')
+        H('<div class="lb-section-title">Recent Predictions</div>')
+        th='<table class="lb-table"><thead><tr><th>Date</th><th>Domain</th><th>Target</th><th>Verdict</th><th>Result</th></tr></thead><tbody>'
+        for r in graded_rows[:10]:
+            try: ds=datetime.fromisoformat(r["created_at"]).strftime("%b %d")
+            except: ds=r["created_at"][:10]
+            w=r["actual_result"] is True; bc="win" if w else "loss"; bt="▲ HIT" if w else "▼ MISS"
+            tg="STK" if r["domain"]=="stocks" else "NBA"
+            th+=f'<tr><td>{ds}</td><td>[{tg}]</td><td><b>{r["target"]}</b></td><td>{r["llm_verdict"]}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
+        th+="</tbody></table>"; H(th)
+
+H('<div class="app-ft">EDGE//ANALYST V4.0 • LIVE AI DEBATE • SUPABASE BACKEND</div>')
