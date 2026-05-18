@@ -1,4 +1,4 @@
-# EDGE//ANALYST
+# PARALLAX
 
 A real-time, multi-agent financial intelligence platform powered by AI debate. Built with Streamlit, Gemini 2.5 Flash, Groq/Llama 4, and live market data.
 
@@ -8,7 +8,7 @@ A real-time, multi-agent financial intelligence platform powered by AI debate. B
 
 ## What It Does
 
-EDGE//ANALYST runs a **live AI debate** between Bull and Bear agents on any stock or NBA team, then a Judge agent synthesizes a final verdict backed by real quantitative data.
+PARALLAX runs a **live AI debate** between Bull and Bear agents on any stock or NBA team, then a Judge agent synthesizes a final verdict backed by real quantitative data.
 
 ### Equities Mode
 - Fetches **live market data** via `yfinance` (price, P/E, 52-week range, market cap, analyst consensus)

@@ -6,7 +6,7 @@ from first_agent import (route_query, resolve_ticker, supabase_client,
                          prepare_stocks_context, run_stocks_judge, call_debate_agent,
                          prepare_nba_context, run_nba_judge)
 
-st.set_page_config(page_title="EDGE//ANALYST", page_icon="◆", layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="PARALLAX", page_icon="◆", layout="wide", initial_sidebar_state="auto")
 with open("styles.css") as f:
     st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 # Viewport meta for proper mobile rendering
@@ -70,7 +70,7 @@ if "depth_mode" not in st.session_state:
 
 # ─── SIDEBAR ───
 with st.sidebar:
-    st.markdown("### EDGE//ANALYST")
+    st.markdown("### PARALLAX")
     page = st.radio("nav", ["NEW ANALYSIS", "LEADERBOARD"], label_visibility="collapsed")
     st.markdown("---")
     if page == "NEW ANALYSIS":
@@ -89,7 +89,7 @@ with st.sidebar:
 if page == "NEW ANALYSIS":
     # ─── HEADER ───
     mode = st.session_state.mode
-    H('<div class="header-bar"><div class="header-logo">EDGE<span>//</span>ANALYST <span>v4.0</span></div></div>')
+    H('<div class="header-bar"><div class="header-logo">PARALLAX <span>v4.0</span></div></div>')
     selected_mode = st.radio(
         "mode_toggle", ["equities", "sports"],
         index=0 if mode == "equities" else 1,
@@ -453,4 +453,4 @@ elif page == "LEADERBOARD":
             th+=f'<tr><td>{ds}</td><td>[{tg}]</td><td><b>{r["target"]}</b></td><td>{r["llm_verdict"]}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
         th+="</tbody></table>"; H(th)
 
-H('<div class="app-ft">EDGE//ANALYST V4.0 • LIVE AI DEBATE • SUPABASE BACKEND</div>')
+H('<div class="app-ft">PARALLAX V4.0 • LIVE AI DEBATE • SUPABASE BACKEND</div>')
