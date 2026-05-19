@@ -4,8 +4,12 @@ import re
 import random
 import time
 import builtins
+import ssl
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 from typing import Optional
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 import calendar
 
 # Safe print wrapper — prevents OSError when Streamlit detaches stdout
@@ -109,11 +113,171 @@ def _parse_llm_json(text: str) -> dict:
     raise ValueError("No JSON found in LLM response")
 
 
+CATALYST_KEYWORDS = {
+    "war", "attack", "sanction", "tariff", "export control", "election",
+    "regulation", "lawsuit", "antitrust", "investigation", "recall",
+    "strike", "shutdown", "fed", "rate cut", "rate hike", "inflation",
+    "guidance", "earnings", "downgrade", "upgrade", "bankruptcy",
+    "merger", "acquisition", "injury", "suspension", "trade", "rest",
+}
+
+
+def _ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _rss_news_search(query: str, limit: int = 5) -> list[dict]:
+    """Fetch recent Google News RSS items with no third-party dependency."""
+    encoded = urllib.parse.quote_plus(query)
+    url = f"https://news.google.com/rss/search?q={encoded}&hl=en-US&gl=US&ceid=US:en"
+    req = urllib.request.Request(url, headers={"User-Agent": "PARALLAX/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=4, context=_ssl_context()) as resp:
+            xml = resp.read()
+        root = ET.fromstring(xml)
+    except Exception as e:
+        print(f"   ⚠️ News RSS failed for '{query}': {e}")
+        return []
+
+    items = []
+    for item in root.findall("./channel/item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        published = (item.findtext("pubDate") or "").strip()
+        if title:
+            items.append({"title": title, "url": link, "published": published, "source": "Google News"})
+    return items
+
+
+def _tokenize_relevance(text: str) -> set[str]:
+    return {t for t in re.findall(r"[a-z0-9]{3,}", text.lower()) if t not in {
+        "inc", "corp", "corporation", "company", "class", "stock", "stocks",
+        "share", "shares", "today", "news", "the", "and", "for", "with",
+    }}
+
+
+def _relevant_to_terms(item: dict, terms: set[str], allow_macro: bool = False) -> bool:
+    title = item.get("title", "").lower()
+    if terms and any(term in title for term in terms):
+        return True
+    if allow_macro and any(kw in title for kw in CATALYST_KEYWORDS):
+        return True
+    return False
+
+
+def _normalize_yfinance_news(raw_items: list, limit: int = 5) -> list[dict]:
+    items = []
+    for item in (raw_items or [])[:limit]:
+        content = item.get("content", item) if isinstance(item, dict) else {}
+        title = content.get("title") or item.get("title") if isinstance(item, dict) else ""
+        url = (content.get("canonicalUrl") or {}).get("url") if isinstance(content.get("canonicalUrl"), dict) else content.get("clickThroughUrl")
+        if isinstance(url, dict):
+            url = url.get("url")
+        provider = content.get("provider", {}) if isinstance(content.get("provider"), dict) else {}
+        published = content.get("pubDate") or content.get("displayTime") or item.get("providerPublishTime", "")
+        if isinstance(published, (int, float)):
+            published = datetime.fromtimestamp(published, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        if title:
+            items.append({
+                "title": str(title),
+                "url": url or "",
+                "published": str(published),
+                "source": provider.get("displayName") or item.get("publisher", "Yahoo Finance"),
+            })
+    return items
+
+
+def _score_catalyst_risk(items: list[dict]) -> int:
+    score = 0
+    for item in items:
+        title = item.get("title", "").lower()
+        hits = sum(1 for kw in CATALYST_KEYWORDS if kw in title)
+        score += min(20, hits * 10)
+    return max(0, min(100, score))
+
+
+def format_news_context(items: list[dict], risk_score: int, note: str = "") -> str:
+    """Format catalysts for prompts."""
+    lines = [f"Catalyst Risk Score: {risk_score}/100"]
+    if note:
+        lines.append(f"Coverage Note: {note}")
+    if not items:
+        lines.append("No recent catalyst headlines were retrieved.")
+        return "\n".join(lines)
+    lines.append("Recent Catalyst Headlines:")
+    for i, item in enumerate(items[:8], 1):
+        pub = f" ({item.get('published')})" if item.get("published") else ""
+        src = f" — {item.get('source')}" if item.get("source") else ""
+        lines.append(f"  {i}. {item.get('title')}{src}{pub}")
+    return "\n".join(lines)
+
+
+def fetch_stock_catalysts(stock, ticker: str, company_name: str, sector: str = "") -> dict:
+    """Collect company, sector, macro, and geopolitical headlines for stock analysis."""
+    company_terms = _tokenize_relevance(f"{company_name} {ticker}")
+    items = []
+    try:
+        yf_items = _normalize_yfinance_news(getattr(stock, "news", []), limit=12)
+        items.extend(i for i in yf_items if _relevant_to_terms(i, company_terms))
+    except Exception as e:
+        print(f"   ⚠️ yfinance news failed for {ticker}: {e}")
+
+    rss_queries = [
+        (f'"{company_name}" {ticker} stock earnings guidance lawsuit regulation', False),
+        (f'{ticker} stock news today', False),
+        (f'{sector} stocks Fed inflation tariffs sanctions war regulation' if sector else
+         'stocks Fed inflation tariffs sanctions war regulation', True),
+    ]
+    seen = {i.get("title", "").lower() for i in items}
+    for query, allow_macro in rss_queries:
+        for item in _rss_news_search(query, limit=4):
+            key = item.get("title", "").lower()
+            if key and key not in seen and _relevant_to_terms(item, company_terms, allow_macro=allow_macro):
+                seen.add(key)
+                items.append(item)
+
+    risk_score = _score_catalyst_risk(items)
+    return {
+        "items": items[:10],
+        "risk_score": risk_score,
+        "summary": format_news_context(
+            items[:10], risk_score,
+            "Company headlines plus macro/geopolitical RSS queries. Treat as catalyst context, not confirmed causality."
+        ),
+    }
+
+
+def fetch_sports_catalysts(team_name: str, opponent_name: str = "") -> dict:
+    """Collect injury/rotation/schedule headlines for NBA analysis."""
+    query = f'"{team_name}" NBA injuries lineup suspension trade'
+    if opponent_name:
+        query += f' "{opponent_name}"'
+    items = _rss_news_search(query, limit=8)
+    risk_score = _score_catalyst_risk(items)
+    return {
+        "items": items[:8],
+        "risk_score": risk_score,
+        "summary": format_news_context(
+            items[:8], risk_score,
+            "NBA news RSS focused on injuries, lineup changes, suspensions, and trades."
+        ),
+    }
+
+
 # ─── SUPABASE TRUTH LOOP ───
 def log_prediction(domain: str, target: str, llm_verdict: str,
                    confidence: str = None, summary: str = None,
-                   quant_probability: float = None) -> None:
-    """Push a prediction row to Supabase. Fails silently if not configured."""
+                   quant_probability: float = None,
+                   event_date: str = None, metadata: dict = None) -> None:
+    """Push a prediction row to Supabase. Fails silently if not configured.
+
+    Newer deployments can add event_date/metadata columns. Older tables still
+    work because we retry with the original minimal schema if the insert fails.
+    """
     if not supabase_client:
         print("   ⚠️ Supabase not configured — skipping prediction log.")
         return
@@ -125,10 +289,26 @@ def log_prediction(domain: str, target: str, llm_verdict: str,
         "summary": summary,
         "quant_probability": quant_probability,
     }
+    if event_date:
+        row["event_date"] = event_date
+    if metadata:
+        row["metadata"] = metadata
     try:
         supabase_client.table("predictions").insert(row).execute()
         print(f"   📝 Prediction logged to Supabase ({domain}/{target})")
     except Exception as e:
+        if event_date or metadata:
+            try:
+                minimal = {k: row[k] for k in (
+                    "domain", "target", "llm_verdict", "confidence",
+                    "summary", "quant_probability"
+                )}
+                supabase_client.table("predictions").insert(minimal).execute()
+                print("   📝 Prediction logged without optional metadata columns.")
+                return
+            except Exception as fallback_error:
+                print(f"   ⚠️ Supabase insert failed: {fallback_error}")
+                return
         print(f"   ⚠️ Supabase insert failed: {e}")
 
 
@@ -182,27 +362,72 @@ def calculate_win_probability(team_stats: dict, opponent_stats: dict) -> float:
 
 
 # ─── DEBATE AGENTS (Gemini 2.5 Flash → Groq fallback) ───
+def _is_judge_label(label: str) -> bool:
+    return "judge" in label.lower()
+
+
+def _complete_sentences(text: str, max_sentences: int = 2) -> str:
+    """Keep complete sentences only so token cutoffs do not show half-thoughts."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return cleaned
+
+    decimal_token = "<DECIMAL>"
+    protected = re.sub(r"(?<=\d)\.(?=\d)", decimal_token, cleaned)
+    sentences = re.findall(r"[^.!?]+[.!?](?:[\"')\]]+)?", protected)
+    if sentences:
+        return " ".join(s.strip() for s in sentences[:max_sentences]).replace(decimal_token, ".").strip()
+
+    words = cleaned.split()
+    if len(words) <= 70:
+        return cleaned
+    return " ".join(words[:70]).rstrip(",;:") + "."
+
+
+def _prepare_debate_prompt(prompt: str, depth_mode: str, is_judge: bool) -> tuple[str, int, float]:
+    if is_judge:
+        return prompt, 350, 0.5
+    if depth_mode == "deep":
+        return (
+            prompt + "\n\nHard limit: finish cleanly within 3 short paragraphs. Do not stop mid-sentence.",
+            2200,
+            0.6,
+        )
+    return (
+        prompt + "\n\nHard limit: exactly 2 concise sentences, 80 words maximum total. "
+        "No markdown, no greeting, no setup phrase, and do not stop mid-sentence.",
+        240,
+        0.35,
+    )
+
+
 def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
                       depth_mode: str = "regular") -> str:
     """Fire a debate-agent prompt. Tries Gemini 2.5 Flash first for quality,
     falls back to Groq (Llama 4) if Gemini is rate-limited."""
-    if depth_mode == "deep":
-        max_tokens = max(max_tokens, 1500)
-        temp = 0.6
+    is_judge = _is_judge_label(label)
+    prepared_prompt, suggested_tokens, temp = _prepare_debate_prompt(prompt, depth_mode, is_judge)
+    if is_judge:
+        max_tokens = max(max_tokens, suggested_tokens)
+    elif depth_mode == "deep":
+        max_tokens = max(max_tokens, suggested_tokens)
     else:
-        temp = 0.5
+        max_tokens = min(max_tokens, suggested_tokens)
 
     # ── Try Gemini 2.5 Flash (preferred for debate quality) ──
     for attempt in range(2):
         try:
+            # Disable thinking — Gemini 2.5 counts thinking tokens against
+            # max_output_tokens, which truncated short debate replies mid-sentence.
             resp = gemini_client.models.generate_content(
-                model=GEMINI_DEBATE_MODEL, contents=prompt,
+                model=GEMINI_DEBATE_MODEL, contents=prepared_prompt,
                 config=types.GenerateContentConfig(
-                    temperature=temp, max_output_tokens=max_tokens),
+                    temperature=temp, max_output_tokens=max_tokens,
+                    thinking_config=types.ThinkingConfig(thinking_budget=0)),
             )
             text = resp.text
             print(f"   ✅ {label} responded via Gemini ({depth_mode}, {max_tokens}tok).")
-            return text
+            return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
         except genai_errors.ClientError as e:
             if e.code == 429:
                 if attempt == 0:
@@ -219,12 +444,12 @@ def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
             print(f"   🔄 {label} using Groq fallback...")
             resp = groq_client.chat.completions.create(
                 model=GROQ_MODEL,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": prepared_prompt}],
                 max_tokens=max_tokens, temperature=temp,
             )
             text = resp.choices[0].message.content
             print(f"   ✅ {label} responded via Groq ({depth_mode}, {max_tokens}tok).")
-            return text
+            return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
         except Exception as e:
             print(f"   ⚠️ {label} Groq also failed: {e}")
 
@@ -232,13 +457,13 @@ def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
     try:
         print(f"   🔄 {label} trying Gemini 2.0 Flash as last resort...")
         resp = gemini_client.models.generate_content(
-            model=GEMINI_MODEL, contents=prompt,
+            model=GEMINI_MODEL, contents=prepared_prompt,
             config=types.GenerateContentConfig(
                 temperature=temp, max_output_tokens=max_tokens),
         )
         text = resp.text
         print(f"   ✅ {label} responded via Gemini 2.0 Flash.")
-        return text
+        return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
     except Exception as e:
         print(f"   ❌ {label} all providers failed: {e}")
         return f"[{label} unavailable — all API providers exhausted]"
@@ -336,7 +561,14 @@ def route_query(user_query: str) -> dict:
 def resolve_ticker(subject: str) -> str:
     """Validate / resolve a ticker symbol via yfinance search."""
     if subject == subject.upper() and len(subject) <= 5:
-        return subject
+        try:
+            probe = yf.Ticker(subject)
+            hist = probe.history(period="5d")
+            if not hist.empty:
+                return subject
+            print(f"   ⚠️ '{subject}' did not return recent price history.")
+        except Exception as e:
+            print(f"   ⚠️ Direct ticker validation failed for {subject}: {e}")
     print(f"   🔍 '{subject}' looks like a name — searching for ticker...")
     try:
         quotes = yf.Search(subject, max_results=1).quotes
@@ -351,6 +583,66 @@ def resolve_ticker(subject: str) -> str:
 
 # ─── STOCKS: COMPOSABLE PIECES ───
 
+def _clamp(value: float, low: float = 0, high: float = 100) -> float:
+    return max(low, min(high, value))
+
+
+def _fmt_pct(value: float) -> str:
+    return f"+{value:.1f}%" if value >= 0 else f"{value:.1f}%"
+
+
+def _parse_projection(value: str) -> float:
+    try:
+        return float(str(value).replace("%", "").replace("+", ""))
+    except Exception:
+        return 0.0
+
+
+def compute_stock_signal(technicals: dict, catalysts: dict = None) -> dict:
+    """Build a deterministic sidebar signal from quant data, not LLM wording."""
+    catalysts = catalysts or {}
+    alpha = technicals.get("alpha_factors", {})
+    momentum = float(alpha.get("momentum", 50))
+    valuation = float(alpha.get("valuation", 50))
+    sentiment = float(alpha.get("sentiment", 50))
+    one_week = _parse_projection(technicals.get("projections", {}).get("one_week", "0%"))
+    one_month = _parse_projection(technicals.get("projections", {}).get("one_month", "0%"))
+    annual_vol = float(technicals.get("annualized_vol", 0) or 0)
+    catalyst_risk = float(catalysts.get("risk_score", 0) or 0)
+
+    projection_score = _clamp(50 + one_week * 3.0 + one_month * 1.5)
+    raw_score = (
+        momentum * 0.25 +
+        valuation * 0.25 +
+        sentiment * 0.25 +
+        projection_score * 0.25
+    )
+    risk_penalty = min(18, max(0, annual_vol - 35) * 0.25) + catalyst_risk * 0.12
+    signal_score = int(round(_clamp(raw_score - risk_penalty)))
+
+    if signal_score >= 72:
+        model_verdict = "STRONG BUY"
+    elif signal_score >= 58:
+        model_verdict = "BUY"
+    elif signal_score >= 45:
+        model_verdict = "HOLD"
+    elif signal_score >= 35:
+        model_verdict = "AVOID"
+    else:
+        model_verdict = "SELL"
+
+    confidence = int(round(_clamp(50 + abs(signal_score - 50) * 0.9, 35, 90)))
+    return {
+        "signal_score": signal_score,
+        "model_verdict": model_verdict,
+        "model_confidence": f"{confidence}%",
+        "components": {
+            "projection": int(round(projection_score)),
+            "risk_penalty": round(risk_penalty, 1),
+        },
+    }
+
+
 def compute_technicals(stock, info: dict) -> dict:
     """Calculate REAL technical indicators from yfinance data.
     Returns alpha_factors (0-100 ints) and projections (formatted % strings).
@@ -358,7 +650,8 @@ def compute_technicals(stock, info: dict) -> dict:
 
     result = {
         "alpha_factors": {"valuation": 50, "momentum": 50, "sentiment": 50},
-        "projections": {"one_day": "N/A", "one_week": "N/A", "one_year": "N/A"},
+        "projections": {"one_day": "N/A", "one_week": "N/A", "one_month": "N/A", "one_year": "N/A"},
+        "projection_values": {"one_day": 0.0, "one_week": 0.0, "one_month": 0.0, "one_year": 0.0},
         "rsi_14": 50.0,
         "volatility_30d": 0.0,
         "annualized_vol": 0.0,
@@ -436,30 +729,52 @@ def compute_technicals(stock, info: dict) -> dict:
 
     # ── 4) Volatility & Drift-Based Projections ──
     daily_returns = np.diff(closes) / closes[:-1]
-    mu = float(np.mean(daily_returns))         # average daily return (drift)
-    sigma = float(np.std(daily_returns))        # daily volatility
+    recent_returns = daily_returns[-30:] if len(daily_returns) >= 30 else daily_returns
+    mu_long = float(np.mean(daily_returns))      # long-run daily drift
+    mu_recent = float(np.mean(recent_returns))   # recent daily drift
+    sigma = float(np.std(recent_returns))        # recent daily volatility
 
     result["volatility_30d"] = round(sigma * 100, 4)
     result["annualized_vol"] = round(sigma * np.sqrt(252) * 100, 2)
 
-    # Geometric Brownian Motion expected value: E[S_t] = S_0 * exp((mu - 0.5*sigma^2) * t)
-    # Simplified to percentage change: exp((mu - 0.5*sigma^2)*t) - 1
-    drift = mu - 0.5 * sigma**2
-    proj_1d = (np.exp(drift * 1) - 1) * 100
-    proj_1w = (np.exp(drift * 5) - 1) * 100
-    proj_1y = (np.exp(drift * 252) - 1) * 100
+    # Risk-adjusted drift blend. Recent returns drive short horizons, while
+    # long-run drift keeps the 1Y estimate from simply extrapolating one month.
+    # A momentum stock's recent mean return is not a sustainable forward
+    # expectation, so the drift is shrunk toward zero and clamped, and each
+    # horizon's projection is capped to a realistic band.
+    DAILY_DRIFT_CAP = 0.004          # ±0.4%/day ceiling on expected drift
+    DRIFT_SHRINK = 0.6               # pull blended drift toward zero
+    HORIZON_CAP = {1: 6.0, 5: 12.0, 21: 25.0, 252: 60.0}  # max |%| per horizon
 
-    def fmt_proj(val):
-        return f"+{val:.1f}%" if val >= 0 else f"{val:.1f}%"
+    def project(days: int, recent_weight: float) -> float:
+        mu = recent_weight * mu_recent + (1 - recent_weight) * mu_long
+        mu = max(-DAILY_DRIFT_CAP, min(DAILY_DRIFT_CAP, mu * DRIFT_SHRINK))
+        drift = mu - 0.5 * sigma**2
+        raw = (np.exp(drift * days) - 1) * 100
+        cap = HORIZON_CAP.get(days, 100.0)
+        return max(-cap, min(cap, raw))
 
-    result["projections"]["one_day"] = fmt_proj(proj_1d)
-    result["projections"]["one_week"] = fmt_proj(proj_1w)
-    result["projections"]["one_year"] = fmt_proj(proj_1y)
+    proj_1d = project(1, 0.80)
+    proj_1w = project(5, 0.70)
+    proj_1m = project(21, 0.55)
+    proj_1y = project(252, 0.25)
+
+    result["projection_values"] = {
+        "one_day": round(proj_1d, 4),
+        "one_week": round(proj_1w, 4),
+        "one_month": round(proj_1m, 4),
+        "one_year": round(proj_1y, 4),
+    }
+    result["projections"]["one_day"] = _fmt_pct(proj_1d)
+    result["projections"]["one_week"] = _fmt_pct(proj_1w)
+    result["projections"]["one_month"] = _fmt_pct(proj_1m)
+    result["projections"]["one_year"] = _fmt_pct(proj_1y)
 
     print(f"   📊 Technicals: RSI={rsi:.1f} Val={valuation_score} "
-          f"Sent={sentiment_base} σ={sigma:.4f} μ={mu:.4f}")
+          f"Sent={sentiment_base} σ={sigma:.4f} μ30={mu_recent:.4f} μ1y={mu_long:.4f}")
     print(f"   📈 Projections: 1D={result['projections']['one_day']} "
-          f"1W={result['projections']['one_week']} 1Y={result['projections']['one_year']}")
+          f"1W={result['projections']['one_week']} 1M={result['projections']['one_month']} "
+          f"1Y={result['projections']['one_year']}")
 
     return result
 
@@ -516,10 +831,12 @@ def prepare_stocks_context(ticker: str) -> dict:
 
         # ── Compute REAL technical indicators ──
         technicals = compute_technicals(stock, info)
+        catalysts = fetch_stock_catalysts(stock, ticker.upper(), name, info.get("sector", ""))
+        signal = compute_stock_signal(technicals, catalysts)
 
         return {"name": name, "ticker": ticker.upper(), "data_summary": data_summary,
                 "vol_summary": vol_summary, "price_history": price_history,
-                "technicals": technicals}
+                "technicals": technicals, "catalysts": catalysts, "signal": signal}
 
     except Exception as e:
         return {"error": True,
@@ -533,6 +850,7 @@ def run_stocks_judge(ctx: dict, original_query: str,
     Alpha factors and projections come from compute_technicals() — not the LLM."""
     ticker = ctx["ticker"]
     technicals = ctx.get("technicals", {})
+    signal = ctx.get("signal", compute_stock_signal(technicals, ctx.get("catalysts", {})))
     bull_args = bull_args or []
     bear_args = bear_args or []
 
@@ -551,20 +869,26 @@ def run_stocks_judge(ctx: dict, original_query: str,
                 f"  Valuation Score: {technicals.get('alpha_factors', {}).get('valuation', 'N/A')}/100\n"
                 f"  Analyst Sentiment: {technicals.get('alpha_factors', {}).get('sentiment', 'N/A')}/100\n"
                 f"  30-Day Volatility: {technicals.get('volatility_30d', 'N/A')}%\n"
-                f"  GBM 1-Day Projection: {technicals.get('projections', {}).get('one_day', 'N/A')}\n")
+                f"  Risk-Adjusted Projections: 1D={technicals.get('projections', {}).get('one_day', 'N/A')} "
+                f"1W={technicals.get('projections', {}).get('one_week', 'N/A')} "
+                f"1M={technicals.get('projections', {}).get('one_month', 'N/A')}\n"
+                f"  Computed Sidebar Signal: {signal.get('model_verdict', 'N/A')} "
+                f"({signal.get('signal_score', 'N/A')}/100, conviction {signal.get('model_confidence', 'N/A')})\n")
+    catalyst_ctx = f"\nCatalyst / News Context:\n{ctx.get('catalysts', {}).get('summary', 'No catalyst context available.')}\n"
 
     prompt = f"""You are a Quantitative Equities Analyst and final arbiter. A client asked: "{original_query}"
 Live data for {ticker}:
 {ctx['data_summary']}
 {ctx['vol_summary']}
 {tech_ctx}
+{catalyst_ctx}
 {debate_section}
 Respond with ONLY a JSON object, no other text:
-{{"verdict": "BUY", "confidence": "85%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
+{{"verdict": "HOLD", "confidence": "62%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
 Rules:
 - verdict: 1-3 words ALL CAPS (e.g. BUY, SELL, STRONG BUY, HOLD, AVOID).
-- confidence: ends with %.
-- summary: exactly 2 sentences, professional, data-driven. Reference the RSI and key metrics.
+- confidence: ends with %. Do not copy the example; calibrate it to the evidence and avoid using 85% unless conviction is unusually high.
+- summary: exactly 2 sentences, professional, data-driven. Reference the RSI/key metrics and any material catalyst risk.
 - No text outside JSON. Do NOT include projections or alpha_factors — those are computed externally."""
 
     raw = generate(prompt, max_tokens=250, temperature=0.2)
@@ -576,19 +900,22 @@ Rules:
     log_prediction(domain="stocks", target=ticker,
                    llm_verdict=parsed.get("verdict", "N/A"),
                    confidence=parsed.get("confidence"),
-                   summary=parsed.get("summary"))
+                   summary=parsed.get("summary"),
+                   metadata={"catalysts": ctx.get("catalysts", {})})
 
     # ── Merge: LLM judgment + deterministic quant data ──
     alpha = technicals.get("alpha_factors", {"valuation": 50, "momentum": 50, "sentiment": 50})
-    proj = technicals.get("projections", {"one_day": "N/A", "one_week": "N/A", "one_year": "N/A"})
+    proj = technicals.get("projections", {"one_day": "N/A", "one_week": "N/A", "one_month": "N/A", "one_year": "N/A"})
 
     return {
         "verdict": parsed.get("verdict", "N/A"),
         "confidence": parsed.get("confidence", "N/A"),
+        "signal": signal,
         "summary": parsed.get("summary", "Analysis unavailable."),
         "raw_data": ctx["price_history"], "ticker": ticker, "name": ctx["name"],
         "projections": proj,
         "alpha_factors": alpha,
+        "catalysts": ctx.get("catalysts", {}),
     }
 
 
@@ -615,6 +942,89 @@ def _resolve_nba_team(subject: str) -> Optional[dict]:
     return None
 
 
+def _nba_season_for_today(today: date = None) -> str:
+    today = today or date.today()
+    if today.month >= 10:
+        return f"{today.year}-{str(today.year + 1)[2:]}"
+    return f"{today.year - 1}-{str(today.year)[2:]}"
+
+
+def _team_by_id(team_id: int) -> Optional[dict]:
+    for team in nba_teams_static.get_teams():
+        if team["id"] == team_id:
+            return team
+    return None
+
+
+def _extract_game_info(board, team_id: int) -> tuple[str, dict]:
+    gh = board.game_header.get_data_frame()
+    ls = board.line_score.get_data_frame()
+    so = board.series_standings.get_data_frame()
+    rows = gh[(gh["HOME_TEAM_ID"] == team_id) | (gh["VISITOR_TEAM_ID"] == team_id)]
+    if rows.empty:
+        return "No game scheduled.", {}
+
+    r = rows.iloc[0]
+    home_id = int(r["HOME_TEAM_ID"])
+    visitor_id = int(r["VISITOR_TEAM_ID"])
+    opponent_id = visitor_id if home_id == team_id else home_id
+    opponent = _team_by_id(opponent_id) or {}
+    h_abbr = ls.loc[ls["TEAM_ID"] == home_id, "TEAM_ABBREVIATION"].values
+    v_abbr = ls.loc[ls["TEAM_ID"] == visitor_id, "TEAM_ABBREVIATION"].values
+    matchup = f"{v_abbr[0] if len(v_abbr) else '?'} @ {h_abbr[0] if len(h_abbr) else '?'}"
+    sr = so[so["GAME_ID"] == r["GAME_ID"]]
+    series = (f"Series: {sr.iloc[0].get('HOME_TEAM_WINS','?')}-{sr.iloc[0].get('VISITOR_TEAM_WINS','?')}"
+              if not sr.empty else "Series record unavailable")
+    game_date = str(r.get("GAME_DATE_EST", ""))[:10]
+    info = {
+        "game_id": str(r.get("GAME_ID", "")),
+        "game_date": game_date,
+        "home": home_id == team_id,
+        "opponent_id": opponent_id,
+        "opponent_name": opponent.get("full_name", "Unknown opponent"),
+        "opponent_abbr": opponent.get("abbreviation", "?"),
+        "status": str(r.get("GAME_STATUS_TEXT", "")),
+        "matchup": matchup,
+    }
+    return f"{matchup} | Tip-off: {info['status']} | {series}", info
+
+
+def _find_next_nba_game(team_id: int, lookahead_days: int = 14) -> tuple[str, dict]:
+    """Scan upcoming scoreboards for the team's next scheduled game."""
+    for offset in range(0, lookahead_days + 1):
+        game_date = date.today() + timedelta(days=offset)
+        try:
+            board = scoreboardv2.ScoreboardV2(game_date=game_date.strftime("%Y-%m-%d"), league_id='00')
+            label, info = _extract_game_info(board, team_id)
+            if info:
+                when = "Today" if offset == 0 else game_date.strftime("%b %d")
+                return f"{when}: {label}", info
+        except Exception as e:
+            print(f"   ⚠️ Scoreboard lookup failed for {game_date}: {e}")
+        time.sleep(0.15)
+    return "No upcoming game found in the next 14 days.", {}
+
+
+def _recent_team_stats(team_id: int, season_str: str) -> dict:
+    """Fetch recent points and win percentage for one NBA team."""
+    for season_type in ["Playoffs", "Regular Season"]:
+        try:
+            log = teamgamelog.TeamGameLog(
+                team_id=team_id, season=season_str, season_type_all_star=season_type
+            )
+            df = log.get_data_frames()[0]
+            df = df[(df["WL"].isin(["W", "L"])) & (df["PTS"] > 0)].head(5)
+            if not df.empty:
+                return {
+                    "avg_pts": float(df["PTS"].mean()),
+                    "win_pct": float((df["WL"] == "W").mean()),
+                    "season_label": season_type,
+                }
+        except Exception as e:
+            print(f"   ⚠️ Team stats lookup failed for {team_id}/{season_type}: {e}")
+    return {"avg_pts": 105.0, "win_pct": 0.50, "season_label": "N/A"}
+
+
 def prepare_nba_context(subject: str) -> dict:
     """Fetch all NBA data for a team. Returns context dict or error dict. No LLM calls."""
     print(f"\n🏀 Looking up NBA team: '{subject}' ...")
@@ -627,33 +1037,21 @@ def prepare_nba_context(subject: str) -> dict:
     time.sleep(0.5)
     try:
         board = scoreboardv2.ScoreboardV2(game_date=date.today().strftime("%Y-%m-%d"), league_id='00')
-        gh, ls, so = (board.game_header.get_data_frame(),
-                      board.line_score.get_data_frame(),
-                      board.series_standings.get_data_frame())
     except Exception as e:
         return {"error": True, "summary": f"Could not fetch scoreboard: {e}"}
 
-    todays_game_info = "No game scheduled today."
-    rows = gh[(gh["HOME_TEAM_ID"] == team_id) | (gh["VISITOR_TEAM_ID"] == team_id)]
-    if not rows.empty:
-        r = rows.iloc[0]
-        h_abbr = ls.loc[ls["TEAM_ID"] == r["HOME_TEAM_ID"], "TEAM_ABBREVIATION"].values
-        v_abbr = ls.loc[ls["TEAM_ID"] == r["VISITOR_TEAM_ID"], "TEAM_ABBREVIATION"].values
-        matchup = f"{v_abbr[0] if len(v_abbr) else '?'} @ {h_abbr[0] if len(h_abbr) else '?'}"
-        sr = so[so["GAME_ID"] == r["GAME_ID"]]
-        series = (f"Series: {sr.iloc[0].get('HOME_TEAM_WINS','?')}-{sr.iloc[0].get('VISITOR_TEAM_WINS','?')}"
-                  if not sr.empty else "Series record unavailable")
-        todays_game_info = f"{matchup} | Tip-off: {r['GAME_STATUS_TEXT']} | {series}"
+    todays_game_info, todays_game = _extract_game_info(board, team_id)
+    if not todays_game:
+        todays_game_info = "No game scheduled today."
+    next_game_info, next_game = _find_next_nba_game(team_id)
+    opponent_id = next_game.get("opponent_id")
+    opponent_name = next_game.get("opponent_name", "Unknown opponent")
 
     time.sleep(0.5)
     game_log_data, season_label = [], "N/A"
 
     # Compute current NBA season dynamically (season starts in October)
-    today = date.today()
-    if today.month >= 10:
-        season_str = f"{today.year}-{str(today.year + 1)[2:]}"
-    else:
-        season_str = f"{today.year - 1}-{str(today.year)[2:]}"
+    season_str = _nba_season_for_today()
 
     try:
         log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Playoffs')
@@ -703,9 +1101,15 @@ def prepare_nba_context(subject: str) -> dict:
         f"  {g['Date']} | {g['Matchup']} | {g['W/L']} | Team:{g['Team_PTS']} Opp:{g['Opp_PTS']} Total:{g['Total_PTS']}"
         for g in game_log_data
     ) or "No recent games."
+    opponent_stats = _recent_team_stats(opponent_id, season_str) if opponent_id else {
+        "avg_pts": 105.0, "win_pct": 0.50, "season_label": "N/A"
+    }
+    catalysts = fetch_sports_catalysts(team_name, opponent_name if opponent_id else "")
     data_summary = (f"Team: {team_name} ({team_abbr})\nSeason: {season_label}\n"
-                    f"Today: {todays_game_info}\nStanding: {standing_str}\n"
-                    f"Last 5 Games:\n{recent_lines}")
+                    f"Today: {todays_game_info}\nNext Game: {next_game_info}\n"
+                    f"Opponent: {opponent_name} | Opp Recent Avg: {opponent_stats['avg_pts']:.1f} PPG "
+                    f"| Opp Recent Win%: {opponent_stats['win_pct']:.0%}\n"
+                    f"Standing: {standing_str}\nLast 5 Games:\n{recent_lines}")
 
     if game_log_data:
         avg_pts = sum(g["Team_PTS"] for g in game_log_data) / len(game_log_data)
@@ -715,22 +1119,16 @@ def prepare_nba_context(subject: str) -> dict:
     else:
         avg_pts, avg_opp, wpct = 105.0, 105.0, 0.50
 
-    # In NBA matchup notation, "LAL vs. BOS" = LAL at home, "LAL @ BOS" = LAL away
-    # If team_abbr appears before "vs." it's home; if after "@" it's away
-    is_home = 0
-    if not rows.empty:
-        home_id = rows.iloc[0]["HOME_TEAM_ID"]
-        is_home = 1 if home_id == team_id else 0
+    is_home = 1 if next_game.get("home") else 0
     team_stats = {"avg_pts": avg_pts, "win_pct": wpct, "home": is_home}
-    # Note: opponent win_pct from last 5 games is a rough proxy;
-    # a proper implementation would look up the actual opponent's season record
-    opponent_stats = {"avg_pts": avg_opp, "win_pct": max(0.0, min(1.0, 1.0 - wpct))}
     win_prob = calculate_win_probability(team_stats, opponent_stats)
 
     return {
         "team_name": team_name, "team_abbr": team_abbr, "data_summary": data_summary,
         "game_log_data": game_log_data, "todays_game": todays_game_info,
+        "next_game": next_game_info, "next_game_meta": next_game,
         "standing": standing_str, "win_probability": win_prob,
+        "catalysts": catalysts,
     }
 
 
@@ -746,18 +1144,22 @@ def run_nba_judge(ctx: dict, original_query: str, bull_args: list, bear_args: li
 A user asked: "{original_query}"
 Team: {team_name}
 The Quant Engine computed a win probability of {win_prob:.2%} for {team_name}.
+Next game context: {ctx.get('next_game', 'No upcoming game found.')}
+Catalyst / News Context:
+{ctx.get('catalysts', {}).get('summary', 'No catalyst context available.')}
 The Bull argues: "{bull_full}"
 The Bear argues: "{bear_full}"
 
-Weigh both the quantitative probability AND the qualitative debate arguments.
+Weigh the quantitative probability, matchup context, catalyst/news risk, and qualitative debate arguments.
 Form your own independent verdict.
 
 Respond with ONLY a JSON object:
-{{{{"verdict": "YES" or "NO", "confidence": "55%", "summary": "Exactly 3 sentences.", "alpha_factors": {{"offense": 0, "defense": 0, "matchup": 0}}}}}}
+{{"verdict": "YES", "confidence": "55%", "summary": "Exactly 3 sentences.", "alpha_factors": {{"offense": 0, "defense": 0, "matchup": 0}}}}
 Rules:
 - verdict: your honest assessment — YES if you believe {team_name} wins, NO otherwise.
 - confidence: your confidence as a percentage (0-100%). Consider the quant probability ({win_prob:.0%}) as a starting point but adjust based on the debate.
 - alpha_factors: 0-100 scores. offense = scoring ability, defense = defensive strength, matchup = how favorable the matchup is.
+- summary: mention any major injury/lineup/news catalyst if one appears material.
 - No text outside JSON."""
 
     judge_raw = call_debate_agent(judge_prompt, "⚖️  Judge", max_tokens=350)
@@ -776,17 +1178,22 @@ Rules:
     if not isinstance(alpha, dict):
         alpha = {}
 
+    game_meta = ctx.get("next_game_meta", {})
     log_prediction(domain="sports", target=team_name, llm_verdict=final_verdict,
                    confidence=parsed.get("confidence", win_pct_str),
-                   summary=parsed.get("summary"), quant_probability=win_prob)
+                   summary=parsed.get("summary"), quant_probability=win_prob,
+                   event_date=game_meta.get("game_date"),
+                   metadata={"next_game": game_meta, "catalysts": ctx.get("catalysts", {})})
 
     return {
         "verdict": final_verdict,
         "confidence": parsed.get("confidence", win_pct_str),
         "summary": parsed.get("summary", "Analysis unavailable."),
         "raw_data": ctx["game_log_data"], "team_name": team_name,
-        "todays_game": ctx["todays_game"], "standing": ctx["standing"],
+        "todays_game": ctx["todays_game"], "next_game": ctx.get("next_game"),
+        "standing": ctx["standing"],
         "win_probability": win_prob,
+        "catalysts": ctx.get("catalysts", {}),
         "alpha_factors": {
             "offense": int(alpha.get("offense", 50)),
             "defense": int(alpha.get("defense", 50)),

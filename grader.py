@@ -36,6 +36,20 @@ sb = create_client(_sb_url, _sb_key)
 MIN_AGE_HOURS = 1
 
 
+def _parse_dateish(value: str) -> Optional[date]:
+    if not value:
+        return None
+    text = str(value).replace("Z", "+00:00")
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
 # ─── NBA HELPERS (mirrors first_agent.py) ───
 def _resolve_nba_team(name: str) -> Optional[dict]:
     """Fuzzy-match a name to nba_api team list."""
@@ -60,7 +74,7 @@ def grade_stocks(row: dict) -> Optional[bool]:
     Returns True (AI correct), False (AI wrong), or None (can't grade yet).
     """
     ticker = row["target"]
-    created = datetime.fromisoformat(row["created_at"])
+    created = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
     pred_date = created.date()
 
     try:
@@ -118,8 +132,8 @@ def grade_sports(row: dict) -> Optional[bool]:
     Returns True (AI correct), False (AI wrong), or None (can't grade yet).
     """
     team_name = row["target"]
-    created = datetime.fromisoformat(row["created_at"])
-    pred_date = created.date()
+    created = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
+    pred_date = _parse_dateish(row.get("event_date")) or created.date()
 
     team = _resolve_nba_team(team_name)
     if not team:

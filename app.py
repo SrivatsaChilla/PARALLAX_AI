@@ -1,6 +1,6 @@
 import streamlit as st
 import streamlit.components.v1 as components
-import time, os, numpy as np, pandas as pd, plotly.graph_objects as go
+import time, os, html, numpy as np, pandas as pd, plotly.graph_objects as go
 from datetime import datetime, timezone
 from first_agent import (route_query, resolve_ticker, supabase_client,
                          prepare_stocks_context, run_stocks_judge, call_debate_agent,
@@ -50,9 +50,10 @@ def render_alpha_bar(label, value):
 def debate_msg(agent, round_label, text):
     icons = {"BULL": "▲", "BEAR": "▼", "JUDGE": "⚖"}
     css = agent.lower()
+    safe_text = html.escape(str(text)).replace("\n", "<br>")
     return (f'<div class="debate-msg {css}">'
             f'<div class="debate-msg-header">{icons.get(agent,"")} {agent} — {round_label}</div>'
-            f'<div class="debate-msg-body">{text}</div></div>')
+            f'<div class="debate-msg-body">{safe_text}</div></div>')
 
 def typing_html(agent):
     return f'<div class="debate-typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span> {agent} is thinking…</div>'
@@ -193,7 +194,7 @@ if page == "NEW ANALYSIS":
                         yaxis=dict(showgrid=False,tickprefix="$",tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
                         height=340,showlegend=True,legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)",orientation="h",yanchor="bottom",y=1.02,xanchor="right",x=1))
 
-                H('<div class="debate-live-panel"><div class="side-section-title">LIVE DEBATE</div>')
+                H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
                 ds = ctx["data_summary"] + ctx["vol_summary"]
                 name = ctx["name"]
                 dm = depth_mode  # "regular" or "deep"
@@ -207,87 +208,81 @@ if page == "NEW ANALYSIS":
                              f"  Annualized Volatility: {tech.get('annualized_vol', 'N/A')}%\n"
                              f"  GBM Projections: 1D={tech.get('projections', {}).get('one_day', 'N/A')} "
                              f"1W={tech.get('projections', {}).get('one_week', 'N/A')} "
+                             f"1M={tech.get('projections', {}).get('one_month', 'N/A')} "
                              f"1Y={tech.get('projections', {}).get('one_year', 'N/A')}")
                 ds += tech_line
+                catalysts = ctx.get("catalysts", {})
+                ds += f"\n\nCatalyst / News Context:\n{catalysts.get('summary', 'No catalyst context available.')}"
 
                 if dm == "deep":
-                    r1_instr = (f'Provide a comprehensive 2-to-3 paragraph analysis. '
+                    analyst_instr = (f'Provide a comprehensive 2-to-3 paragraph independent analysis. '
                                 f'Structure: (1) open with your thesis, (2) cite at least 4 specific data points from above '
                                 f'(price, P/E, RSI, 52-week range, market cap, 30-day change, volatility, sector), '
-                                f'(3) close with your conviction level. Be thorough.')
-                    r2_instr = (f'Provide a comprehensive 2-to-3 paragraph rebuttal. '
-                                f'Directly address each of your opponent\'s data points, explain why they\'re misleading, '
-                                f'and cite at least 2 additional numbers from the data they overlooked. Be thorough.')
+                                f'(3) close with your conviction level. Do not mention or anticipate another analyst.')
                 else:
-                    r1_instr = (f'Give a 2-sentence argument. '
+                    analyst_instr = (f'Give a 2-sentence independent argument. '
                                 f'You MUST cite at least 2 specific numbers from the data above (including RSI or volatility). '
-                                f'No vague claims — every sentence must reference a concrete figure. Only output your argument.')
-                    r2_instr = (f'Write a 2-sentence rebuttal. Directly counter your opponent\'s specific claims using data. '
-                                f'Reference at least 1 specific number they ignored. Only output your rebuttal.')
+                                f'No vague claims — every sentence must reference a concrete figure. Only output your analysis.')
 
                 slot1 = st.empty()
                 slot1.markdown(typing_html("Bull"), unsafe_allow_html=True)
                 bull_r1 = call_debate_agent(
                     f'You are The Bull — a senior growth analyst bullish on {name}.\n'
                     f'LIVE DATA:\n{ds}\n\n'
-                    f'Rules: Argue why {name} is a BUY right now. {r1_instr}',
+                    f'Rules: Independently analyze why {name} may be a BUY right now. {analyst_instr}',
                     "🟢 Bull", depth_mode=dm)
-                slot1.markdown(debate_msg("BULL","Round 1",bull_r1.strip()), unsafe_allow_html=True)
+                slot1.markdown(debate_msg("BULL","Independent Analysis",bull_r1.strip()), unsafe_allow_html=True)
 
                 slot2 = st.empty()
                 slot2.markdown(typing_html("Bear"), unsafe_allow_html=True)
                 bear_r1 = call_debate_agent(
                     f'You are The Bear — a senior risk analyst skeptical of {name}.\n'
                     f'LIVE DATA:\n{ds}\n\n'
-                    f'Rules: Argue why {name} should be SOLD or AVOIDED. {r1_instr}',
+                    f'Rules: Independently analyze why {name} may be SOLD or AVOIDED. {analyst_instr}',
                     "🔴 Bear", depth_mode=dm)
-                slot2.markdown(debate_msg("BEAR","Round 1",bear_r1.strip()), unsafe_allow_html=True)
-
-                slot3 = st.empty()
-                slot3.markdown(typing_html("Bull"), unsafe_allow_html=True)
-                bull_r2 = call_debate_agent(
-                    f'You are The Bull defending {name}.\n'
-                    f'LIVE DATA:\n{ds}\n\n'
-                    f'The Bear just argued: "{bear_r1.strip()}"\n\n'
-                    f'Rules: {r2_instr}',
-                    "🟢 Bull R2", depth_mode=dm)
-                slot3.markdown(debate_msg("BULL","Rebuttal",bull_r2.strip()), unsafe_allow_html=True)
-
-                slot4 = st.empty()
-                slot4.markdown(typing_html("Bear"), unsafe_allow_html=True)
-                bear_r2 = call_debate_agent(
-                    f'You are The Bear attacking {name}.\n'
-                    f'LIVE DATA:\n{ds}\n\n'
-                    f'The Bull just rebutted: "{bull_r2.strip()}"\n\n'
-                    f'Rules: {r2_instr}',
-                    "🔴 Bear R2", depth_mode=dm)
-                slot4.markdown(debate_msg("BEAR","Rebuttal",bear_r2.strip()), unsafe_allow_html=True)
+                slot2.markdown(debate_msg("BEAR","Independent Analysis",bear_r1.strip()), unsafe_allow_html=True)
 
                 slot5 = st.empty()
                 slot5.markdown(typing_html("Judge"), unsafe_allow_html=True)
                 result = run_stocks_judge(ctx, user_query,
-                    bull_args=[bull_r1.strip(), bull_r2.strip()],
-                    bear_args=[bear_r1.strip(), bear_r2.strip()])
+                    bull_args=[bull_r1.strip()],
+                    bear_args=[bear_r1.strip()])
                 slot5.markdown(debate_msg("JUDGE","Final Ruling",result["summary"]), unsafe_allow_html=True)
                 H('</div>')
 
             with col_side:
-                conf_str = result.get("confidence","50%").replace("%","")
-                try: conf_val = int(float(conf_str))
-                except: conf_val = 50
-                H('<div class="gauge-section">'); render_gauge(conf_val, "CONFIDENCE"); H('</div>')
-                H(f'<div class="verdict-badge">{result["verdict"]}</div>')
+                signal = result.get("signal", {})
+                score_val = int(signal.get("signal_score", 50))
+                H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
+                H(f'<div class="verdict-badge">{html.escape(signal.get("model_verdict", result["verdict"]))}</div>')
+                H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
+                  f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
+                  f'{html.escape(result.get("confidence","N/A"))}</span></div>')
                 proj = result.get("projections",{})
                 if any(v!="N/A" for v in proj.values()):
-                    H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(GBM drift model)</span></div>')
-                    for k,lb in [("one_day","1-Day"),("one_week","1-Week"),("one_year","1-Year")]:
+                    H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(risk-adjusted drift)</span></div>')
+                    for k,lb in [("one_day","1-Day"),("one_week","1-Week"),("one_month","1-Month"),("one_year","1-Year")]:
                         v=proj.get(k,"N/A"); c="#22c55e" if v.startswith("+") else "#ef4444" if v.startswith("-") else "#a1a1aa"
                         H(f'<div class="proj-row"><span class="proj-label">{lb}</span><span style="color:{c};font-weight:600">{v}</span></div>')
+                signal_components = signal.get("components", {})
+                if signal_components:
+                    H('<div class="side-section-title">SIGNAL INPUTS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
+                    render_alpha_bar("Projection", signal_components.get("projection", 50))
+                    H(f'<div class="proj-row"><span class="proj-label">Risk Penalty</span>'
+                      f'<span style="color:#f59e0b;font-weight:600">-{signal_components.get("risk_penalty", 0)}</span></div>')
                 alpha = result.get("alpha_factors",{})
                 H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
                 render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
                 render_alpha_bar("Valuation", alpha.get("valuation",50))
                 render_alpha_bar("Sentiment", alpha.get("sentiment",50))
+                if catalysts:
+                    H('<div class="side-section-title">CATALYSTS</div>')
+                    render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
+                    for item in catalysts.get("items", [])[:3]:
+                        title = html.escape(item.get("title", "Untitled"))
+                        source = html.escape(item.get("source", "News"))
+                        H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
+                          f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
                 if tech.get("annualized_vol"):
                     H(f'<div class="side-section-title">RISK</div>')
                     H(f'<div class="proj-row"><span class="proj-label">Ann. Volatility</span>'
@@ -326,66 +321,43 @@ if page == "NEW ANALYSIS":
                         titlefont=dict(family="JetBrains Mono",size=11,color="#52525b"),tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
                         legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)"))
 
-                H('<div class="debate-live-panel"><div class="side-section-title">LIVE DEBATE</div>')
+                H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
                 ds = ctx["data_summary"]
                 dm = depth_mode
+                catalysts = ctx.get("catalysts", {})
+                ds += f"\n\nCatalyst / News Context:\n{catalysts.get('summary', 'No catalyst context available.')}"
 
                 if dm == "deep":
-                    r1_instr = (f'Provide a comprehensive 2-to-3 paragraph analysis. '
+                    analyst_instr = (f'Provide a comprehensive 2-to-3 paragraph independent analysis. '
                                 f'Structure: (1) open with your thesis, (2) cite at least 4 specific stats from above '
                                 f'(point totals, W/L record, FG%, specific game scores, standings, point differentials), '
-                                f'(3) discuss matchup or schedule factors. Be thorough.')
-                    r2_instr = (f'Provide a comprehensive 2-to-3 paragraph rebuttal. '
-                                f'Directly address each of your opponent\'s stats, explain why they\'re misleading, '
-                                f'and cite at least 2 additional data points they overlooked. Be thorough.')
+                                f'(3) discuss matchup or schedule factors. Do not mention or anticipate another analyst.')
                 else:
-                    r1_instr = (f'Give a 2-sentence argument. '
+                    analyst_instr = (f'Give a 2-sentence independent argument. '
                                 f'You MUST cite at least 2 specific stats from the data. '
-                                f'No vague claims — every sentence must reference a concrete number. Only output your argument.')
-                    r2_instr = (f'Write a 2-sentence rebuttal. Directly counter your opponent\'s specific claims with data. '
-                                f'Reference at least 1 specific stat they ignored. Only output your rebuttal.')
+                                f'No vague claims — every sentence must reference a concrete number. Only output your analysis.')
 
                 slot1 = st.empty()
                 slot1.markdown(typing_html("Bull"), unsafe_allow_html=True)
                 bull_r1 = call_debate_agent(
                     f'You are The Bull — an NBA analyst optimistic about {team_name}.\n'
                     f'LIVE DATA:\n{ds}\n\n'
-                    f'Rules: Argue why {team_name} WILL WIN their next game. {r1_instr}',
+                    f'Rules: Independently analyze why {team_name} may WIN their next game. {analyst_instr}',
                     "🟢 Bull", depth_mode=dm)
-                slot1.markdown(debate_msg("BULL","Round 1",bull_r1.strip()), unsafe_allow_html=True)
+                slot1.markdown(debate_msg("BULL","Independent Analysis",bull_r1.strip()), unsafe_allow_html=True)
 
                 slot2 = st.empty()
                 slot2.markdown(typing_html("Bear"), unsafe_allow_html=True)
                 bear_r1 = call_debate_agent(
                     f'You are The Bear — an NBA analyst skeptical of {team_name}.\n'
                     f'LIVE DATA:\n{ds}\n\n'
-                    f'Rules: Argue why {team_name} WILL LOSE their next game. {r1_instr}',
+                    f'Rules: Independently analyze why {team_name} may LOSE their next game. {analyst_instr}',
                     "🔴 Bear", depth_mode=dm)
-                slot2.markdown(debate_msg("BEAR","Round 1",bear_r1.strip()), unsafe_allow_html=True)
-
-                slot3 = st.empty()
-                slot3.markdown(typing_html("Bull"), unsafe_allow_html=True)
-                bull_r2 = call_debate_agent(
-                    f'You are The Bull defending {team_name}.\n'
-                    f'LIVE DATA:\n{ds}\n\n'
-                    f'The Bear just argued: "{bear_r1.strip()}"\n\n'
-                    f'Rules: {r2_instr}',
-                    "🟢 Bull R2", depth_mode=dm)
-                slot3.markdown(debate_msg("BULL","Rebuttal",bull_r2.strip()), unsafe_allow_html=True)
-
-                slot4 = st.empty()
-                slot4.markdown(typing_html("Bear"), unsafe_allow_html=True)
-                bear_r2 = call_debate_agent(
-                    f'You are The Bear attacking {team_name}.\n'
-                    f'LIVE DATA:\n{ds}\n\n'
-                    f'The Bull just rebutted: "{bull_r2.strip()}"\n\n'
-                    f'Rules: {r2_instr}',
-                    "🔴 Bear R2", depth_mode=dm)
-                slot4.markdown(debate_msg("BEAR","Rebuttal",bear_r2.strip()), unsafe_allow_html=True)
+                slot2.markdown(debate_msg("BEAR","Independent Analysis",bear_r1.strip()), unsafe_allow_html=True)
 
                 slot5 = st.empty()
                 slot5.markdown(typing_html("Judge"), unsafe_allow_html=True)
-                result = run_nba_judge(ctx, user_query, [bull_r1.strip(),bull_r2.strip()], [bear_r1.strip(),bear_r2.strip()])
+                result = run_nba_judge(ctx, user_query, [bull_r1.strip()], [bear_r1.strip()])
                 slot5.markdown(debate_msg("JUDGE","Final Ruling",result["summary"]), unsafe_allow_html=True)
                 H('</div>')
 
@@ -394,16 +366,27 @@ if page == "NEW ANALYSIS":
                 H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
                 H(f'<div class="verdict-badge">{result["verdict"]}</div>')
                 todays = ctx.get("todays_game","")
+                next_game = ctx.get("next_game","")
                 standing = ctx.get("standing","")
                 if todays and todays != "No game scheduled today.":
-                    H(f'<div class="info-badge game-badge">GAME · {todays}</div>')
+                    H(f'<div class="info-badge game-badge">TODAY · {html.escape(todays)}</div>')
+                if next_game:
+                    H(f'<div class="info-badge game-badge">NEXT · {html.escape(next_game)}</div>')
                 if standing and standing != "Standing unavailable.":
-                    H(f'<div class="info-badge standing-badge">RANK · {standing}</div>')
+                    H(f'<div class="info-badge standing-badge">RANK · {html.escape(standing)}</div>')
                 alpha = result.get("alpha_factors",{})
                 H('<div class="side-section-title">ALPHA FACTORS</div>')
                 render_alpha_bar("Offense", alpha.get("offense",50))
                 render_alpha_bar("Defense", alpha.get("defense",50))
                 render_alpha_bar("Matchup", alpha.get("matchup",50))
+                if catalysts:
+                    H('<div class="side-section-title">CATALYSTS</div>')
+                    render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
+                    for item in catalysts.get("items", [])[:3]:
+                        title = html.escape(item.get("title", "Untitled"))
+                        source = html.escape(item.get("source", "News"))
+                        H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
+                          f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
 
         # ════════ OUT OF SCOPE ════════
         elif domain == "out_of_scope":
@@ -453,4 +436,4 @@ elif page == "LEADERBOARD":
             th+=f'<tr><td>{ds}</td><td>[{tg}]</td><td><b>{r["target"]}</b></td><td>{r["llm_verdict"]}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
         th+="</tbody></table>"; H(th)
 
-H('<div class="app-ft">PARALLAX V4.0 • LIVE AI DEBATE • SUPABASE BACKEND</div>')
+H('<div class="app-ft">PARALLAX V4.0 • INDEPENDENT AI ANALYSTS • SUPABASE BACKEND</div>')
