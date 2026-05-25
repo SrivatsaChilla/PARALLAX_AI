@@ -317,8 +317,9 @@ if page == "NEW ANALYSIS":
                         annotation_text=f"O/U {at+ao:.0f}",annotation_position="top left",
                         annotation_font=dict(color="#a1a1aa",size=11,family="JetBrains Mono"))
                     make_chart(fig, title=dict(text="RECENT GAMES + PROJECTION",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
-                        barmode="stack",height=340,yaxis=dict(showgrid=False,title="POINTS",
-                        titlefont=dict(family="JetBrains Mono",size=11,color="#52525b"),tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
+                        barmode="stack",height=340,yaxis=dict(showgrid=False,
+                        title=dict(text="POINTS",font=dict(family="JetBrains Mono",size=11,color="#52525b")),
+                        tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
                         legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)"))
 
                 H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
