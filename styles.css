@@ -445,11 +445,22 @@ section[data-testid="stSidebar"] hr { border-color: var(--border) !important; }
     letter-spacing: 0.1em;
     text-transform: uppercase;
     padding: 10px 0;
-    margin-bottom: 1rem;
+    margin-bottom: 0.35rem;
     background: var(--bg-surface);
     border: 1px solid var(--border);
     border-radius: 6px;
     color: var(--text-main);
+    animation: fadeSlideUp 0.4s ease-out;
+}
+
+.target-subject {
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #a1a1aa;
+    margin-bottom: 1rem;
     animation: fadeSlideUp 0.4s ease-out;
 }
 

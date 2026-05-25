@@ -598,8 +598,11 @@ def _parse_projection(value: str) -> float:
         return 0.0
 
 
-def compute_stock_signal(technicals: dict, catalysts: dict = None) -> dict:
-    """Build a deterministic sidebar signal from quant data, not LLM wording."""
+def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str = "") -> dict:
+    """Build a deterministic sidebar signal from quant data, not LLM wording.
+
+    When ``ticker`` is supplied the ``model_verdict`` is suffixed with it
+    (e.g. ``"BUY NVDA"``) so the sidebar matches the explicit Judge format."""
     catalysts = catalysts or {}
     alpha = technicals.get("alpha_factors", {})
     momentum = float(alpha.get("momentum", 50))
@@ -630,6 +633,9 @@ def compute_stock_signal(technicals: dict, catalysts: dict = None) -> dict:
         model_verdict = "AVOID"
     else:
         model_verdict = "SELL"
+
+    if ticker:
+        model_verdict = f"{model_verdict} {ticker.upper()}"
 
     confidence = int(round(_clamp(50 + abs(signal_score - 50) * 0.9, 35, 90)))
     return {
@@ -832,7 +838,7 @@ def prepare_stocks_context(ticker: str) -> dict:
         # ── Compute REAL technical indicators ──
         technicals = compute_technicals(stock, info)
         catalysts = fetch_stock_catalysts(stock, ticker.upper(), name, info.get("sector", ""))
-        signal = compute_stock_signal(technicals, catalysts)
+        signal = compute_stock_signal(technicals, catalysts, ticker=ticker.upper())
 
         return {"name": name, "ticker": ticker.upper(), "data_summary": data_summary,
                 "vol_summary": vol_summary, "price_history": price_history,
@@ -850,7 +856,7 @@ def run_stocks_judge(ctx: dict, original_query: str,
     Alpha factors and projections come from compute_technicals() — not the LLM."""
     ticker = ctx["ticker"]
     technicals = ctx.get("technicals", {})
-    signal = ctx.get("signal", compute_stock_signal(technicals, ctx.get("catalysts", {})))
+    signal = ctx.get("signal", compute_stock_signal(technicals, ctx.get("catalysts", {}), ticker=ticker))
     bull_args = bull_args or []
     bear_args = bear_args or []
 
@@ -884,9 +890,11 @@ Live data for {ticker}:
 {catalyst_ctx}
 {debate_section}
 Respond with ONLY a JSON object, no other text:
-{{"verdict": "HOLD", "confidence": "62%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
+{{"verdict": "HOLD {ticker}", "confidence": "62%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
 Rules:
-- verdict: 1-3 words ALL CAPS (e.g. BUY, SELL, STRONG BUY, HOLD, AVOID).
+- verdict: 2-4 words ALL CAPS and it MUST END with the ticker {ticker}.
+  Valid examples: "BUY {ticker}", "HOLD {ticker}", "SELL {ticker}", "STRONG BUY {ticker}", "AVOID {ticker}".
+  Invalid: "BUY", "HOLD", "YES", "NO" — bare actions without the ticker are forbidden.
 - confidence: ends with %. Do not copy the example; calibrate it to the evidence and avoid using 85% unless conviction is unusually high.
 - summary: exactly 2 sentences, professional, data-driven. Reference the RSI/key metrics and any material catalyst risk.
 - No text outside JSON. Do NOT include projections or alpha_factors — those are computed externally."""
@@ -895,7 +903,13 @@ Rules:
     try:
         parsed = _parse_llm_json(raw)
     except Exception:
-        parsed = {"verdict": "REVIEW", "confidence": "50%", "summary": raw[:300]}
+        parsed = {"verdict": f"REVIEW {ticker}", "confidence": "50%", "summary": raw[:300]}
+
+    # Enforce ticker suffix even if the LLM forgets it.
+    v = str(parsed.get("verdict", "")).strip().upper()
+    if v and ticker.upper() not in v.split():
+        v = f"{v} {ticker.upper()}"
+    parsed["verdict"] = v or f"REVIEW {ticker.upper()}"
 
     log_prediction(domain="stocks", target=ticker,
                    llm_verdict=parsed.get("verdict", "N/A"),
@@ -1033,6 +1047,7 @@ def prepare_nba_context(subject: str) -> dict:
         return {"error": True, "summary": f"Could not find an NBA team matching '{subject}'."}
 
     team_id, team_name, team_abbr = team["id"], team["full_name"], team["abbreviation"]
+    team_short = team.get("nickname", team_abbr).upper()
 
     time.sleep(0.5)
     try:
@@ -1124,7 +1139,8 @@ def prepare_nba_context(subject: str) -> dict:
     win_prob = calculate_win_probability(team_stats, opponent_stats)
 
     return {
-        "team_name": team_name, "team_abbr": team_abbr, "data_summary": data_summary,
+        "team_name": team_name, "team_abbr": team_abbr, "team_short": team_short,
+        "data_summary": data_summary,
         "game_log_data": game_log_data, "todays_game": todays_game_info,
         "next_game": next_game_info, "next_game_meta": next_game,
         "standing": standing_str, "win_probability": win_prob,
@@ -1135,14 +1151,16 @@ def prepare_nba_context(subject: str) -> dict:
 def run_nba_judge(ctx: dict, original_query: str, bull_args: list, bear_args: list) -> dict:
     """Run the NBA Judge on debate transcript. Returns parsed result."""
     team_name = ctx["team_name"]
+    team_short = ctx.get("team_short", team_name.split()[-1].upper())
     win_prob = ctx["win_probability"]
     win_pct_str = f"{win_prob:.0%}"
+    quant_default = f"{team_short} {'WINS' if win_prob > 0.50 else 'LOSES'}"
     bull_full = " | ".join(bull_args)
     bear_full = " | ".join(bear_args)
 
     judge_prompt = f"""You are The Judge — a neutral, data-driven NBA arbiter.
 A user asked: "{original_query}"
-Team: {team_name}
+Team: {team_name}  (short name for verdict: {team_short})
 The Quant Engine computed a win probability of {win_prob:.2%} for {team_name}.
 Next game context: {ctx.get('next_game', 'No upcoming game found.')}
 Catalyst / News Context:
@@ -1154,9 +1172,10 @@ Weigh the quantitative probability, matchup context, catalyst/news risk, and qua
 Form your own independent verdict.
 
 Respond with ONLY a JSON object:
-{{"verdict": "YES", "confidence": "55%", "summary": "Exactly 3 sentences.", "alpha_factors": {{"offense": 0, "defense": 0, "matchup": 0}}}}
+{{"verdict": "{team_short} WINS", "confidence": "55%", "summary": "Exactly 3 sentences.", "alpha_factors": {{"offense": 0, "defense": 0, "matchup": 0}}}}
 Rules:
-- verdict: your honest assessment — YES if you believe {team_name} wins, NO otherwise.
+- verdict: MUST be exactly "{team_short} WINS" or "{team_short} LOSES" (ALL CAPS).
+  Bare "YES" or "NO" is forbidden — the verdict must name the team.
 - confidence: your confidence as a percentage (0-100%). Consider the quant probability ({win_prob:.0%}) as a starting point but adjust based on the debate.
 - alpha_factors: 0-100 scores. offense = scoring ability, defense = defensive strength, matchup = how favorable the matchup is.
 - summary: mention any major injury/lineup/news catalyst if one appears material.
@@ -1166,13 +1185,24 @@ Rules:
     try:
         parsed = _parse_llm_json(judge_raw)
     except Exception:
-        parsed = {"verdict": "YES" if win_prob > 0.50 else "NO",
+        parsed = {"verdict": quant_default,
                   "confidence": win_pct_str, "summary": judge_raw[:300]}
 
-    # Use the LLM's verdict — only fall back to quant if parsing failed
-    final_verdict = parsed.get("verdict", "YES" if win_prob > 0.50 else "NO").upper().strip()
-    if final_verdict not in ("YES", "NO"):
-        final_verdict = "YES" if win_prob > 0.50 else "NO"
+    # Normalize the verdict. Accept "<TEAM> WIN(S)" / "<TEAM> LOSE(S)"; otherwise
+    # rebuild deterministically from the quant probability so the badge always
+    # names the team.
+    raw_verdict = str(parsed.get("verdict", "")).upper().strip()
+    tokens = raw_verdict.split()
+    if tokens and tokens[-1] in {"WIN", "WINS"}:
+        final_verdict = f"{team_short} WINS"
+    elif tokens and tokens[-1] in {"LOSE", "LOSES"}:
+        final_verdict = f"{team_short} LOSES"
+    elif raw_verdict == "YES":
+        final_verdict = f"{team_short} WINS"
+    elif raw_verdict == "NO":
+        final_verdict = f"{team_short} LOSES"
+    else:
+        final_verdict = quant_default
 
     alpha = parsed.get("alpha_factors", {})
     if not isinstance(alpha, dict):

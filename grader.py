@@ -187,7 +187,17 @@ def grade_sports(row: dict) -> Optional[bool]:
 
         wl = game_row.get("WL", "")
         team_won = wl == "W"
-        predicted_win = row["llm_verdict"].strip().upper() == "YES"
+        # New verdict format is "<TEAM> WINS" / "<TEAM> LOSES". Old rows still
+        # use bare "YES" / "NO" — accept both so historical grading keeps working.
+        v = row["llm_verdict"].strip().upper()
+        tokens = set(v.split())
+        if v == "YES" or "WIN" in tokens or "WINS" in tokens:
+            predicted_win = True
+        elif v == "NO" or "LOSE" in tokens or "LOSES" in tokens:
+            predicted_win = False
+        else:
+            print(f"   ⚠️ Unknown sports verdict '{v}' for {team_name} — skipping")
+            return None
         correct = team_won == predicted_win
 
         matchup = game_row.get("MATCHUP", "")

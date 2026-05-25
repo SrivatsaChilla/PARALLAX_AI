@@ -255,6 +255,7 @@ if page == "NEW ANALYSIS":
                 score_val = int(signal.get("signal_score", 50))
                 H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
                 H(f'<div class="verdict-badge">{html.escape(signal.get("model_verdict", result["verdict"]))}</div>')
+                H(f'<div class="target-subject">Target Subject: {html.escape(ctx["name"])} ({html.escape(ctx["ticker"])})</div>')
                 H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
                   f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
                   f'{html.escape(result.get("confidence","N/A"))}</span></div>')
@@ -365,7 +366,8 @@ if page == "NEW ANALYSIS":
             with col_side:
                 wp = int(result.get("win_probability",0)*100)
                 H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
-                H(f'<div class="verdict-badge">{result["verdict"]}</div>')
+                H(f'<div class="verdict-badge">{html.escape(result["verdict"])}</div>')
+                H(f'<div class="target-subject">Target Subject: {html.escape(team_name)}</div>')
                 todays = ctx.get("todays_game","")
                 next_game = ctx.get("next_game","")
                 standing = ctx.get("standing","")
