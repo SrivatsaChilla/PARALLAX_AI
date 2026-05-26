@@ -95,7 +95,7 @@ After predictions accumulate, run `python grader.py` to score the ones whose out
 
 ## A note on what it is and isn't
 
-DISCLAIMER: This is not financial advice. This is a personal project to help me understand APIs and LLMs. The Judge's verdict is one model's read on a snapshot of public data. Use it the way you'd use any second opinion — as input, not as a decision. The projection bands and confidence numbers exist so you can sanity-check the model's certainty, not so you can trust it blindly.
+DISCLAIMER: This is not financial advice. This is just a personal project to help me understand APIs and LLMs. The Judge's verdict is one model's read on a snapshot of public data. Use it the way you'd use any second opinion — as input, not as a decision. The projection bands and confidence numbers exist so you can sanity-check the model's certainty, not so you can trust it blindly.
 
 ## License
 
