@@ -1,65 +1,67 @@
 # PARALLAX
 
-A real-time, multi-agent financial intelligence platform powered by independent AI analyst agents. Built with Streamlit, Gemini 2.5 Flash, Groq/Llama 4, and live market data.
+A small Streamlit app that gives you a second opinion on a stock or an NBA game. You type a query, it pulls live data, and three voices weigh in: a Bull, a Bear, and a Judge who calls the shot.
 
-![Python](https://img.shields.io/badge/Python-3.11+-blue?logo=python)
-![Streamlit](https://img.shields.io/badge/Streamlit-1.38+-red?logo=streamlit)
-![License](https://img.shields.io/badge/License-MIT-green)
+The point isn't to predict the future. It's to lay out the numbers, hear both sides, and end up with a clear verdict you can actually disagree with.
 
-## What It Does
+## What you get
 
-PARALLAX runs independent **Bull** and **Bear** analyses on any stock or NBA team, then a Judge agent synthesizes a final verdict backed by real quantitative data.
+Pick a stock and you'll see:
 
-### Equities Mode
-- Fetches **live market data** via `yfinance` (price, P/E, 52-week range, market cap, analyst consensus)
-- Pulls **recent catalyst headlines** from Yahoo Finance / Google News RSS, including macro and geopolitical queries
-- Computes **real technical indicators**: RSI-14 (momentum), valuation score, analyst sentiment
-- Generates **drift-based projections** (1-day, 1-week, 1-year) using Geometric Brownian Motion
-- Independent Bull/Bear analyses + final judge ruling with confidence score
+- The current price, P/E, 52-week range, market cap, and the next earnings date.
+- A 30-day price chart with a short forward projection.
+- A Bull and a Bear, each writing their own short take grounded in the data.
+- A Judge that reads both, weighs the numbers, and gives a verdict like `BUY NVDA` or `HOLD AAPL` along with a confidence level.
+- A sidebar with a quant score, alpha factors (momentum, valuation, sentiment), a risk-adjusted outlook, recent news headlines, and the annualized volatility.
 
-### Sports Mode (NBA)
-- Pulls **live team stats** from `nba_api` (standings, game logs, win/loss streaks)
-- Finds the next scheduled game, opponent, recent opponent form, and NBA catalyst headlines
-- Calculates **win probability** using logistic regression on team/opponent performance metrics
-- Independent Bull/Bear analyses on game outcomes
+Switch to sports and you get the same shape for an NBA team: recent box scores, today's or next scheduled game, conference rank, a quant win probability, and a `LAKERS WINS` / `LAKERS LOSES` verdict from the Judge.
 
-## Tech Stack
+There's also a leaderboard page that tracks how often the Judge has actually been right (once you run the grader against finished games or next-day price moves).
 
-| Component | Technology |
-|-----------|-----------|
-| Frontend | Streamlit + custom CSS (Bloomberg terminal aesthetic) |
-| Primary LLM | Groq (Llama 4 Scout) — fast primary generation |
-| Debate LLM | Gemini 2.5 Flash → Groq fallback |
-| Market Data | yfinance (equities), nba_api (sports) |
-| News/Catalysts | yfinance news + Google News RSS |
-| Database | Supabase (prediction logging + leaderboard) |
-| Quant Engine | pandas, numpy, scikit-learn |
+## What's under the hood
 
-## Setup
+| Piece | What it is |
+|---|---|
+| UI | Streamlit + a custom CSS file styled like a trading terminal |
+| Live stock data | yfinance |
+| Live NBA data | nba_api |
+| News | Yahoo Finance + Google News RSS |
+| LLM (debate + judge) | Gemini 2.5 Flash, with Groq Llama 4 and Gemini 2.0 Flash as fallbacks |
+| Stored predictions | Supabase (optional) |
 
-### 1. Clone & Install
+Everything quantitative — RSI, valuation score, GBM-style projections, win probability — is real math in Python. The LLMs only write the prose verdict and the back-and-forth.
+
+## Running it
+
+You'll need Python 3.11 or newer.
+
 ```bash
-git clone https://github.com/YOUR_USERNAME/edge-analyst.git
-cd edge-analyst
+git clone https://github.com/SrivatsaChilla/PARALLAX_AI.git
+cd PARALLAX_AI
 pip install -r requirements.txt
 ```
 
-### 2. Environment Variables
-Create a `.env` file:
+Drop a `.env` in the project root with your keys:
+
 ```env
-GEMINI_API_KEY=your_gemini_api_key
-GROQ_API_KEY=your_groq_api_key
-SUPABASE_URL=your_supabase_project_url
-SUPABASE_KEY=your_supabase_anon_key
+GEMINI_API_KEY=...
+GROQ_API_KEY=...
+SUPABASE_URL=...        # optional, only if you want the leaderboard
+SUPABASE_KEY=...        # optional
 ```
 
-### 3. Run
+Then:
+
 ```bash
 streamlit run app.py
 ```
 
-### 4. Supabase Schema
-Minimum table:
+That's it. The Supabase keys are optional — without them everything still works, the leaderboard just stays empty.
+
+## The leaderboard (optional)
+
+If you want to track accuracy over time, create one table in Supabase:
+
 ```sql
 create table predictions (
   id uuid primary key default gen_random_uuid(),
@@ -74,54 +76,27 @@ create table predictions (
 );
 ```
 
-Optional columns for better sports grading and auditability:
+Two columns are nice to have but not required:
+
 ```sql
 alter table predictions add column if not exists event_date date;
 alter table predictions add column if not exists metadata jsonb;
 ```
 
-The app will still log predictions if these optional columns are missing.
+After predictions accumulate, run `python grader.py` to score the ones whose outcomes are now known. The leaderboard page reads from this table.
 
-## Architecture
+## The files
 
-```
-┌─────────────────────────────────────────────────┐
-│  Streamlit Frontend (app.py + styles.css)        │
-│  ┌──────────┐  ┌──────────┐  ┌───────────────┐ │
-│  │ Mode     │  │ Depth    │  │ Suggestion    │ │
-│  │ Toggle   │  │ Toggle   │  │ Chips         │ │
-│  └──────────┘  └──────────┘  └───────────────┘ │
-├─────────────────────────────────────────────────┤
-│  Backend Intelligence (first_agent.py)           │
-│  ┌─────────────────────────────────────────────┐│
-│  │ route_query() → resolve domain + subject    ││
-│  ├─────────────────────────────────────────────┤│
-│  │ prepare_*_context() → fetch live data       ││
-│  │   └─ compute_technicals() → RSI, GBM, etc. ││
-│  ├─────────────────────────────────────────────┤│
-│  │ call_debate_agent() × 2 (Bull/Bear analyses)││
-│  │   └─ Gemini 2.5 → Groq → Gemini 2.0       ││
-│  ├─────────────────────────────────────────────┤│
-│  │ run_*_judge() → final verdict + confidence  ││
-│  └─────────────────────────────────────────────┘│
-├─────────────────────────────────────────────────┤
-│  Data Layer                                      │
-│  yfinance │ nba_api │ Supabase                   │
-└─────────────────────────────────────────────────┘
-```
+- `app.py` — the Streamlit UI
+- `first_agent.py` — data fetching, the quant math, the Bull/Bear/Judge prompts, Supabase logging
+- `grader.py` — backfills `actual_result` for past predictions
+- `styles.css` — the look and feel
+- `requirements.txt` — Python dependencies
 
-## Features
+## A note on what it is and isn't
 
-- 🔄 **Independent AI Analysts** — Bull and Bear analyses with neutral Judge synthesis
-- 📊 **Real Technical Analysis** — RSI-14, valuation scores, volatility (not LLM guesses)
-- 📰 **Catalyst Awareness** — recent company, macro, geopolitical, and NBA injury/lineup headlines
-- 📈 **GBM Projections** — Drift-based price estimates using historical volatility
-- ⚡ **Depth Toggle** — Regular (fast, 2-sentence) vs. Deep Dive (comprehensive)
-- 🏀 **NBA Mode** — Win probability + team analysis with live standings
-- 📱 **Responsive** — Works on desktop, iPad, and iPhone
-- 🔁 **3-Tier Fallback** — Gemini 2.5 Flash → Groq Llama 4 → Gemini 2.0 Flash
-- 📋 **Prediction Leaderboard** — Track past calls with Supabase
+This is a personal project, not financial advice. The Judge's verdict is one model's read on a snapshot of public data. Use it the way you'd use any second opinion — as input, not as a decision. The projection bands and confidence numbers exist so you can sanity-check the model's certainty, not so you can trust it blindly.
 
 ## License
 
-MIT
+MIT.
