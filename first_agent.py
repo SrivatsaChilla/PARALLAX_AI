@@ -785,8 +785,12 @@ def compute_technicals(stock, info: dict) -> dict:
     return result
 
 
-def prepare_stocks_context(ticker: str) -> dict:
-    """Fetch live stock data + compute real technicals. Returns context dict or error dict."""
+def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
+    """Fetch live stock data + compute real technicals. Returns context dict or error dict.
+
+    engine: "quant" (default) uses the GBM/RSI math for projections; "kronos" runs
+    the Kronos neural OHLCV model and overrides the 1D/1W/1M projections + chart
+    forecast with its prediction (1-Year stays on the GBM value)."""
     print(f"\n📈 Fetching live data for ticker: {ticker.upper()} ...")
 
     if ticker.upper() == "UNKNOWN":
@@ -838,11 +842,36 @@ def prepare_stocks_context(ticker: str) -> dict:
         # ── Compute REAL technical indicators ──
         technicals = compute_technicals(stock, info)
         catalysts = fetch_stock_catalysts(stock, ticker.upper(), name, info.get("sector", ""))
-        signal = compute_stock_signal(technicals, catalysts, ticker=ticker.upper())
 
-        return {"name": name, "ticker": ticker.upper(), "data_summary": data_summary,
-                "vol_summary": vol_summary, "price_history": price_history,
-                "technicals": technicals, "catalysts": catalysts, "signal": signal}
+        ctx = {"name": name, "ticker": ticker.upper(), "data_summary": data_summary,
+               "vol_summary": vol_summary, "price_history": price_history,
+               "technicals": technicals, "catalysts": catalysts}
+
+        # ── Optional: Kronos neural forecast overrides the projections ──
+        if engine == "kronos":
+            try:
+                from kronos_engine import kronos_forecast
+                print("   🔮 Running Kronos neural forecast …")
+                hist_2y = stock.history(period="2y")
+                k = kronos_forecast(hist_2y)
+                if k.get("error"):
+                    ctx["kronos_error"] = k["error"]
+                    print(f"   ⚠️ Kronos unavailable: {k['error']}")
+                else:
+                    # Override 1D/1W/1M with the neural projection; keep GBM 1-Year.
+                    technicals["projections"]["one_day"] = k["projections"]["one_day"]
+                    technicals["projections"]["one_week"] = k["projections"]["one_week"]
+                    technicals["projections"]["one_month"] = k["projections"]["one_month"]
+                    ctx["kronos"] = k
+                    data_summary += f"\n\nKronos Neural Forecast (deep-learning model):\n{k['summary']}"
+                    ctx["data_summary"] = data_summary
+            except Exception as e:
+                ctx["kronos_error"] = str(e)
+                print(f"   ⚠️ Kronos engine error: {e}")
+
+        # Signal recomputed after any projection override so the gauge stays consistent.
+        ctx["signal"] = compute_stock_signal(technicals, catalysts, ticker=ticker.upper())
+        return ctx
 
     except Exception as e:
         return {"error": True,

@@ -405,6 +405,11 @@ section[data-testid="stSidebar"] hr { border-color: var(--border) !important; }
     color: var(--accent-amber);
     border: 1px solid rgba(245,158,11,0.2);
 }
+.depth-badge.kronos {
+    background: rgba(167,139,250,0.10);
+    color: #a78bfa;
+    border: 1px solid rgba(167,139,250,0.28);
+}
 
 /* Typing indicator */
 .debate-typing {

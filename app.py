@@ -126,19 +126,29 @@ if page == "NEW ANALYSIS":
                                placeholder=placeholder)
 
     # ─── DEPTH MODE TOGGLE ───
+    # Kronos (neural forecast) is equities-only — it's a candlestick model.
+    depth_options = ["regular", "deep", "kronos"] if mode == "equities" else ["regular", "deep"]
+    saved_depth = st.session_state.depth_mode
+    if saved_depth not in depth_options:
+        saved_depth = "regular"
+    DEPTH_LABELS = {"regular": "⚡ Regular", "deep": "🔬 Deep Dive", "kronos": "🔮 Kronos"}
     depth_col1, depth_col2 = st.columns([5, 5])
     with depth_col1:
         depth_mode = st.radio(
-            "analysis_depth", ["regular", "deep"],
-            index=0 if st.session_state.depth_mode == "regular" else 1,
+            "analysis_depth", depth_options,
+            index=depth_options.index(saved_depth),
             horizontal=True, label_visibility="collapsed",
             key="depth_radio",
-            format_func=lambda x: "⚡ Regular" if x == "regular" else "🔬 Deep Dive"
+            format_func=lambda x: DEPTH_LABELS.get(x, x)
         )
         st.session_state.depth_mode = depth_mode
     with depth_col2:
-        badge_cls = "regular" if depth_mode == "regular" else "deep"
-        badge_txt = "FAST · 2-SENTENCE ROUNDS" if depth_mode == "regular" else "COMPREHENSIVE · MULTI-PARAGRAPH"
+        DEPTH_BADGES = {
+            "regular": ("regular", "FAST · 2-SENTENCE ROUNDS"),
+            "deep": ("deep", "COMPREHENSIVE · MULTI-PARAGRAPH"),
+            "kronos": ("kronos", "NEURAL · KRONOS FORECAST MODEL"),
+        }
+        badge_cls, badge_txt = DEPTH_BADGES.get(depth_mode, DEPTH_BADGES["regular"])
         H(f'<div class="depth-toggle-row"><span class="depth-badge {badge_cls}">{badge_txt}</span></div>')
 
     run_clicked = st.button("INITIALIZE DEBATE  →", use_container_width=True, key="analyze_btn", type="primary")
@@ -162,35 +172,55 @@ if page == "NEW ANALYSIS":
             s2.markdown(step_html("done", f"Ticker: <b>{ticker}</b>"), unsafe_allow_html=True)
 
             s3 = st.empty()
-            s3.markdown(step_html("run", f"Fetching data for {ticker}…"), unsafe_allow_html=True)
-            ctx = prepare_stocks_context(ticker)
+            use_kronos = st.session_state.depth_mode == "kronos"
+            fetch_msg = (f"Fetching data + running Kronos neural forecast for {ticker}…"
+                         if use_kronos else f"Fetching data for {ticker}…")
+            s3.markdown(step_html("run", fetch_msg), unsafe_allow_html=True)
+            ctx = prepare_stocks_context(ticker, engine="kronos" if use_kronos else "quant")
             if ctx.get("error"):
                 s3.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
                 H(f'<div class="err-card"><strong>[ERR]</strong> {ctx["summary"]}</div>')
                 auto_scroll(); st.stop()
-            s3.markdown(step_html("done", "Data loaded"), unsafe_allow_html=True)
+            loaded_msg = "Data loaded · Kronos forecast ready" if ctx.get("kronos") else "Data loaded"
+            s3.markdown(step_html("done", loaded_msg), unsafe_allow_html=True)
+            if ctx.get("kronos_error"):
+                H(f'<div class="warn-card">[!!] Kronos forecast unavailable — using quant projections. ({html.escape(str(ctx["kronos_error"]))})</div>')
             st.session_state.history.append({"domain":"stocks","subject":ticker,"query":user_query})
 
             col_main, col_side = st.columns([7, 3])
 
             with col_main:
                 raw = ctx.get("price_history", [])
+                kronos = ctx.get("kronos")
                 if raw:
                     df = pd.DataFrame(raw); df["Date"] = pd.to_datetime(df["Date"])
-                    x = np.arange(len(df))
-                    slope, intercept = np.polyfit(x, df["Close"].values, 1)
-                    fd = pd.bdate_range(df["Date"].iloc[-1]+pd.Timedelta(days=1), periods=7)
-                    fx = np.arange(len(df), len(df)+7); fc = slope*fx+intercept
-                    rs = np.std(df["Close"].values-(slope*x+intercept)); sp = rs*np.sqrt(np.arange(1,8))
                     fig = go.Figure()
                     fig.add_trace(go.Scatter(x=df["Date"],y=df["Close"],mode="lines",name="CLOSE",
                         line=dict(color="#38bdf8",width=2),fill="tozeroy",fillcolor="rgba(56,189,248,0.04)"))
-                    fig.add_trace(go.Scatter(x=list(fd),y=(fc+sp).tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
-                    fig.add_trace(go.Scatter(x=list(fd),y=(fc-sp).tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(56,189,248,0.06)",showlegend=False,hoverinfo="skip"))
-                    fig.add_trace(go.Scatter(x=[df["Date"].iloc[-1]]+list(fd),y=[df["Close"].iloc[-1]]+fc.tolist(),
-                        mode="lines",name="FORECAST",line=dict(color="#a1a1aa",width=1.5,dash="dot")))
+                    if kronos and kronos.get("forecast_path"):
+                        # ── Kronos neural forecast: real predicted OHLC path + high/low band ──
+                        kdf = pd.DataFrame(kronos["forecast_path"]); kdf["Date"] = pd.to_datetime(kdf["Date"])
+                        kx = [df["Date"].iloc[-1]] + list(kdf["Date"])
+                        last_c = df["Close"].iloc[-1]
+                        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["High"].tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["Low"].tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(167,139,250,0.10)",showlegend=False,hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=kx,y=[last_c]+kdf["Close"].tolist(),
+                            mode="lines",name="KRONOS",line=dict(color="#a78bfa",width=1.8,dash="dot")))
+                        chart_title = "30D PRICE + KRONOS NEURAL FORECAST"
+                    else:
+                        # ── Default: linear trend projection ──
+                        x = np.arange(len(df))
+                        slope, intercept = np.polyfit(x, df["Close"].values, 1)
+                        fd = pd.bdate_range(df["Date"].iloc[-1]+pd.Timedelta(days=1), periods=7)
+                        fx = np.arange(len(df), len(df)+7); fc = slope*fx+intercept
+                        rs = np.std(df["Close"].values-(slope*x+intercept)); sp = rs*np.sqrt(np.arange(1,8))
+                        fig.add_trace(go.Scatter(x=list(fd),y=(fc+sp).tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=list(fd),y=(fc-sp).tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(56,189,248,0.06)",showlegend=False,hoverinfo="skip"))
+                        fig.add_trace(go.Scatter(x=[df["Date"].iloc[-1]]+list(fd),y=[df["Close"].iloc[-1]]+fc.tolist(),
+                            mode="lines",name="FORECAST",line=dict(color="#a1a1aa",width=1.5,dash="dot")))
+                        chart_title = "30D PRICE + 7D FORECAST"
                     fig.add_vline(x=df["Date"].iloc[-1],line_dash="dash",line_color="rgba(255,255,255,0.06)",line_width=1)
-                    make_chart(fig, title=dict(text="30D PRICE + 7D FORECAST",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
+                    make_chart(fig, title=dict(text=chart_title,font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
                         yaxis=dict(showgrid=False,tickprefix="$",tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
                         height=340,showlegend=True,legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)",orientation="h",yanchor="bottom",y=1.02,xanchor="right",x=1))
 
