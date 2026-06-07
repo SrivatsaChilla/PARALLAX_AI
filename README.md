@@ -18,6 +18,16 @@ Switch to sports and you get the same shape for an NBA team: recent box scores, 
 
 There's also a leaderboard page that tracks how often the Judge has actually been right (once you run the grader against finished games or next-day price moves).
 
+## Analysis modes (stocks)
+
+There's a toggle with three options that changes how the analysis runs:
+
+- **⚡ Regular** — the default. Fast, two-sentence takes from the Bull and Bear. Projections come from simple drift math.
+- **🔬 Deep Dive** — same data, but the Bull and Bear write longer, multi-paragraph arguments.
+- **🔮 Kronos** — swaps the simple projection for a real deep-learning forecast. It runs [Kronos](https://github.com/shiyu-coder/Kronos), an open transformer model trained on candlestick data, to predict the next few weeks of prices. That forecast drives the chart, the 1-day / 1-week / 1-month numbers, and gets handed to the Bull, Bear, and Judge to argue over.
+
+Kronos is stocks-only (it's a candlestick model), so the option doesn't show up on the sports tab. The first time you use it, it downloads the model weights (~100 MB, one time). After that each forecast takes a few seconds. It also pulls in PyTorch, which is a large install — if you don't plan to use Kronos, the other two modes work fine without ever loading it.
+
 ## What's under the hood
 
 | Piece | What it is |
@@ -27,6 +37,7 @@ There's also a leaderboard page that tracks how often the Judge has actually bee
 | Live NBA data | nba_api |
 | News | Yahoo Finance + Google News RSS |
 | LLM (debate + judge) | Gemini 2.5 Flash, with Groq Llama 4 and Gemini 2.0 Flash as fallbacks |
+| Neural forecast (optional) | Kronos-small, an open candlestick model (PyTorch) — only loads in Kronos mode |
 | Stored predictions | Supabase (optional) |
 
 Everything quantitative — RSI, valuation score, GBM-style projections, win probability — is real math in Python. The LLMs only write the prose verdict and the back-and-forth.
@@ -89,6 +100,8 @@ After predictions accumulate, run `python grader.py` to score the ones whose out
 
 - `app.py` — the Streamlit UI
 - `first_agent.py` — data fetching, the quant math, the Bull/Bear/Judge prompts, Supabase logging
+- `kronos_engine.py` — wrapper that runs the Kronos forecast (only used in Kronos mode)
+- `kronos_model/` — the Kronos model code, vendored from the original repo (MIT)
 - `grader.py` — backfills `actual_result` for past predictions
 - `styles.css` — the look and feel
 - `requirements.txt` — Python dependencies
