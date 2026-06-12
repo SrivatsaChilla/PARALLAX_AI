@@ -19,18 +19,29 @@ def step_html(status, text):
 
 def make_chart(fig, **kw):
     d = dict(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        xaxis=dict(showgrid=False, color="#3f3f46", tickfont=dict(family="Inter", color="#a1a1aa")),
-        yaxis=dict(showgrid=False, color="#3f3f46", tickfont=dict(family="Inter", color="#a1a1aa")),
+        xaxis=dict(showgrid=False, color="#3f3f46", tickfont=dict(family="JetBrains Mono", color="#a1a1aa", size=10)),
+        yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.05)", zeroline=False,
+                   color="#3f3f46", tickfont=dict(family="JetBrains Mono", color="#a1a1aa", size=10)),
         margin=dict(l=40,r=20,t=40,b=30), font=dict(family="Inter", color="#fafafa", size=11),
-        hoverlabel=dict(bgcolor="#18181b", bordercolor="#38bdf8",
-            font=dict(family="Inter", color="#fafafa", size=12)))
+        hoverlabel=dict(bgcolor="#131316", bordercolor="#38bdf8",
+            font=dict(family="JetBrains Mono", color="#fafafa", size=12)))
     d.update(kw); fig.update_layout(**d)
     st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+
+def verdict_class(v):
+    """Map a verdict string to a sidebar glow state: pos / neg / neu."""
+    v = str(v).upper()
+    if any(k in v for k in ("STRONG BUY", "BUY", "WINS", "WIN ")) and "AVOID" not in v:
+        return "pos"
+    if any(k in v for k in ("SELL", "AVOID", "LOSES", "LOSE ")):
+        return "neg"
+    return "neu"
 
 def render_gauge(score, label="AI SCORE"):
     color = "#22c55e" if score >= 65 else "#f59e0b" if score >= 40 else "#ef4444"
     fig = go.Figure(go.Pie(values=[score, 100-score], hole=0.78,
-        marker=dict(colors=[color, "rgba(255,255,255,0.03)"]),
+        marker=dict(colors=[color, "rgba(255,255,255,0.05)"],
+                    line=dict(color="rgba(0,0,0,0)", width=0)),
         textinfo="none", hoverinfo="skip", sort=False, direction="clockwise"))
     fig.update_layout(showlegend=False, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         margin=dict(l=10,r=10,t=10,b=10), height=200, width=200,
@@ -45,7 +56,9 @@ def render_alpha_bar(label, value):
     color = "#22c55e" if value >= 65 else "#f59e0b" if value >= 40 else "#ef4444"
     H(f'<div class="alpha-row"><div class="alpha-label">{label}</div>'
       f'<div class="alpha-value" style="color:{color}">{value}</div></div>'
-      f'<div class="alpha-bar-track"><div class="alpha-bar-fill" style="width:{value}%;background:{color}"></div></div>')
+      f'<div class="alpha-bar-track"><div class="alpha-bar-fill" '
+      f'style="width:{value}%;background:linear-gradient(90deg,{color}b3,{color});'
+      f'box-shadow:0 0 10px {color}59"></div></div>')
 
 def debate_msg(agent, round_label, text):
     icons = {"BULL": "▲", "BEAR": "▼", "JUDGE": "⚖"}
@@ -90,7 +103,8 @@ with st.sidebar:
 if page == "NEW ANALYSIS":
     # ─── HEADER ───
     mode = st.session_state.mode
-    H('<div class="header-bar"><div class="header-logo">PARALLAX <span>v4.0</span></div></div>')
+    H('<div class="header-bar"><div class="header-logo">PARALLAX <span>v4.0</span></div>'
+      '<div class="header-status"><span class="live-dot"></span>LIVE FEED · GROQ × GEMINI</div></div>')
     selected_mode = st.radio(
         "mode_toggle", ["equities", "sports"],
         index=0 if mode == "equities" else 1,
@@ -132,7 +146,7 @@ if page == "NEW ANALYSIS":
     if saved_depth not in depth_options:
         saved_depth = "regular"
     DEPTH_LABELS = {"regular": "⚡ Regular", "deep": "🔬 Deep Dive", "kronos": "🔮 Kronos"}
-    depth_col1, depth_col2 = st.columns([5, 5])
+    depth_col1, depth_col2 = st.columns([6.5, 3.5])
     with depth_col1:
         depth_mode = st.radio(
             "analysis_depth", depth_options,
@@ -284,7 +298,8 @@ if page == "NEW ANALYSIS":
                 signal = result.get("signal", {})
                 score_val = int(signal.get("signal_score", 50))
                 H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
-                H(f'<div class="verdict-badge">{html.escape(signal.get("model_verdict", result["verdict"]))}</div>')
+                _v = signal.get("model_verdict", result["verdict"])
+                H(f'<div class="verdict-badge {verdict_class(_v)}">{html.escape(_v)}</div>')
                 H(f'<div class="target-subject">Target Subject: {html.escape(ctx["name"])} ({html.escape(ctx["ticker"])})</div>')
                 H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
                   f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
@@ -396,7 +411,7 @@ if page == "NEW ANALYSIS":
             with col_side:
                 wp = int(result.get("win_probability",0)*100)
                 H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
-                H(f'<div class="verdict-badge">{html.escape(result["verdict"])}</div>')
+                H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
                 H(f'<div class="target-subject">Target Subject: {html.escape(team_name)}</div>')
                 todays = ctx.get("todays_game","")
                 next_game = ctx.get("next_game","")
