@@ -37,6 +37,12 @@ def verdict_class(v):
         return "neg"
     return "neu"
 
+def err_html(msg, limit=240):
+    """Error card with the message escaped and truncated — raw exceptions can
+    contain HTML (e.g. Cloudflare error pages) that must never render."""
+    text = " ".join(str(msg).split())[:limit]
+    return f'<div class="err-card"><strong>[ERR]</strong> {html.escape(text)}</div>'
+
 def render_gauge(score, label="AI SCORE"):
     color = "#22c55e" if score >= 65 else "#f59e0b" if score >= 40 else "#ef4444"
     fig = go.Figure(go.Pie(values=[score, 100-score], hole=0.78,
@@ -193,7 +199,7 @@ if page == "NEW ANALYSIS":
             ctx = prepare_stocks_context(ticker, engine="kronos" if use_kronos else "quant")
             if ctx.get("error"):
                 s3.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
-                H(f'<div class="err-card"><strong>[ERR]</strong> {ctx["summary"]}</div>')
+                H(err_html(ctx["summary"]))
                 auto_scroll(); st.stop()
             loaded_msg = "Data loaded · Kronos forecast ready" if ctx.get("kronos") else "Data loaded"
             s3.markdown(step_html("done", loaded_msg), unsafe_allow_html=True)
@@ -341,7 +347,7 @@ if page == "NEW ANALYSIS":
             ctx = prepare_nba_context(subject)
             if ctx.get("error"):
                 s2.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
-                H(f'<div class="err-card"><strong>[ERR]</strong> {ctx["summary"]}</div>')
+                H(err_html(ctx["summary"]))
                 auto_scroll(); st.stop()
             s2.markdown(step_html("done", f"Data loaded for <b>{ctx['team_name']}</b>"), unsafe_allow_html=True)
             st.session_state.history.append({"domain":"sports","subject":subject,"query":user_query})
@@ -462,7 +468,7 @@ elif page == "LEADERBOARD":
             graded_rows = (supabase_client.table("predictions").select("*").not_.is_("actual_result","null").order("created_at",desc=True).execute()).data or []
             all_rows = (supabase_client.table("predictions").select("id,actual_result").execute()).data or []
         except Exception as e:
-            H(f'<div class="err-card">[ERR] {e}</div>')
+            H(err_html(f"Could not reach the prediction database — Supabase may be paused or offline. Detail: {e}"))
     pending = sum(1 for r in all_rows if r.get("actual_result") is None)
     if not graded_rows:
         H(f'<div class="lb-empty"><div class="lb-empty-title">No Graded Predictions</div><div class="lb-empty-body">Run <code>python grader.py</code>. {pending} pending.</div></div>')
