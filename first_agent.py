@@ -281,6 +281,19 @@ def log_prediction(domain: str, target: str, llm_verdict: str,
     if not supabase_client:
         print("   ⚠️ Supabase not configured — skipping prediction log.")
         return
+    # Dedupe: one prediction per domain/target per UTC day, or repeat queries
+    # would flood the leaderboard with identical rows. Best-effort only.
+    try:
+        today_start = datetime.now(timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0).isoformat()
+        existing = (supabase_client.table("predictions").select("id")
+                    .eq("domain", domain).eq("target", target)
+                    .gte("created_at", today_start).limit(1).execute())
+        if existing.data:
+            print(f"   ♻️ {domain}/{target} already logged today — skipping duplicate.")
+            return
+    except Exception:
+        pass
     row = {
         "domain": domain,
         "target": target,

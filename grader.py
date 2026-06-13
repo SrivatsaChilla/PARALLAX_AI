@@ -105,7 +105,8 @@ def grade_stocks(row: dict) -> Optional[bool]:
 
         if "BUY" in verdict:
             correct = next_close > pred_close
-        elif "SELL" in verdict:
+        elif "SELL" in verdict or "AVOID" in verdict:
+            # AVOID expects underperformance — graded like SELL.
             correct = next_close < pred_close
         elif "HOLD" in verdict:
             correct = abs(change_pct) < 0.01  # within 1%

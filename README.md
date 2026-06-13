@@ -96,6 +96,8 @@ alter table predictions add column if not exists metadata jsonb;
 
 After predictions accumulate, run `python grader.py` to score the ones whose outcomes are now known. The leaderboard page reads from this table.
 
+To grade automatically, there's a GitHub Action at `.github/workflows/grader.yml` that runs daily. For it to work, add two repository secrets on GitHub (Settings → Secrets and variables → Actions): `SUPABASE_URL` and `SUPABASE_KEY`. You can also trigger it manually from the Actions tab.
+
 ## The files
 
 - `app.py` — the Streamlit UI

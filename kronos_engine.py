@@ -90,7 +90,9 @@ def _run_predict(hist_df: pd.DataFrame, pred_len: int):
         pred_len=pred_len,
         T=1.0,
         top_p=0.9,
-        sample_count=1,
+        # Kronos samples stochastically; averaging 3 paths keeps repeat
+        # forecasts for the same ticker stable instead of jumping around.
+        sample_count=3,
         verbose=False,
     )
 

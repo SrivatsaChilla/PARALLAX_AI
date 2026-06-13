@@ -1,0 +1,27 @@
+name: Grade predictions
+
+on:
+  schedule:
+    # Daily at 13:30 UTC — after the prior US trading day has fully closed
+    # and most NBA games have final scores.
+    - cron: '30 13 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install yfinance supabase python-dotenv nba_api pandas
+
+      - name: Run the grader
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: python grader.py
