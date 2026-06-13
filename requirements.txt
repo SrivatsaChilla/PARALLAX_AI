@@ -5,14 +5,11 @@ python-dotenv
 yfinance
 nba_api
 numpy
-scikit-learn
 pandas
 plotly
 pydantic
 supabase
-# Kronos neural-forecast mode (equities)
-torch>=2.0.0
-einops==0.8.1
-safetensors==0.6.2
-huggingface_hub
-tqdm
+
+# Kronos neural-forecast mode (the 🔮 Kronos toggle) is optional and heavy
+# (PyTorch). Install it only if you want that mode:
+#     pip install -r requirements-kronos.txt

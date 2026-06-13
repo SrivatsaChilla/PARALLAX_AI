@@ -52,6 +52,14 @@ cd PARALLAX_AI
 pip install -r requirements.txt
 ```
 
+The 🔮 Kronos forecast mode needs PyTorch, which is large and optional. Install it only if you want that mode:
+
+```bash
+pip install -r requirements-kronos.txt
+```
+
+Without it, everything else works — the Kronos toggle just falls back to the standard projections.
+
 Drop a `.env` in the project root with your keys:
 
 ```env
