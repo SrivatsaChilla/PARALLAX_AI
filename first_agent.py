@@ -23,7 +23,6 @@ builtins.print = _safe_print
 
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression
 
 import yfinance as yf
 from dotenv import load_dotenv
@@ -326,49 +325,41 @@ def log_prediction(domain: str, target: str, llm_verdict: str,
 
 
 # ─── QUANT ENGINE ───
+# Closed-form logistic coefficients. These are documented heuristic priors,
+# not learned weights — but applying them directly is honest, deterministic,
+# and identical in spirit to the old code, which fabricated random data only
+# to re-learn these same numbers. Swap in coefficients fit on real historical
+# games when a dataset is available.
+WIN_PROB_COEF = {
+    "pts_diff": 0.12,   # per point of recent scoring-margin difference
+    "wpct_diff": 3.0,   # per unit of win-pct difference (+0.30 wpct ≈ +0.9 logit)
+    "home": 0.35,       # home-court edge ≈ 58% in an otherwise even matchup
+}
+
+
 def calculate_win_probability(team_stats: dict, opponent_stats: dict) -> float:
+    """Closed-form logistic win-probability estimate (heuristic, not trained).
+
+    Returns the probability (0.0–1.0) that *team* beats *opponent*, blending
+    recent scoring margin, win-pct gap, and home-court advantage. Clamped to
+    [0.05, 0.95] so the model never claims certainty.
+
+    Inputs (with neutral defaults):
+      - avg_pts:  average points scored over recent games
+      - win_pct:  win percentage (0.0–1.0)
+      - home:     1 if team plays at home, else 0  (team_stats only)
     """
-    Deterministic win-probability estimate using Logistic Regression.
-
-    Takes recent performance stats for both teams and returns a float
-    probability (0.0–1.0) that the *team* beats the *opponent*.
-
-    Features used:
-      - avg_pts:   average points scored (last N games)
-      - win_pct:   win percentage (0.0–1.0)
-      - home:      1 if playing at home, else 0
-
-    The model is trained on a small synthetic calibration set that
-    encodes common-sense priors (higher scoring + higher win-pct +
-    home-court ≈ higher chance of winning). Swap this out for a
-    real historical dataset later.
-    """
-    # ── Synthetic training data (seed the priors) ──
-    # Columns: pts_diff, win_pct_diff, home_advantage
-    np.random.seed(42)
-    n_samples = 200
-    pts_diff   = np.random.normal(0, 8, n_samples)      # pts margin
-    wpct_diff  = np.random.normal(0, 0.15, n_samples)    # win-pct margin
-    home       = np.random.randint(0, 2, n_samples).astype(float)
-
-    # Label: 1 = team wins.  Weighted combo + noise.
-    logit = 0.12 * pts_diff + 3.0 * wpct_diff + 0.35 * home
-    prob  = 1 / (1 + np.exp(-logit))
-    labels = (prob > np.random.rand(n_samples)).astype(int)
-
-    X_train = np.column_stack([pts_diff, wpct_diff, home])
-    model = LogisticRegression(max_iter=300, random_state=42)
-    model.fit(X_train, labels)
-
-    # ── Build feature vector from live stats ──
-    t_pts  = team_stats.get("avg_pts", 105)
-    o_pts  = opponent_stats.get("avg_pts", 105)
+    t_pts = team_stats.get("avg_pts", 105)
+    o_pts = opponent_stats.get("avg_pts", 105)
     t_wpct = team_stats.get("win_pct", 0.50)
     o_wpct = opponent_stats.get("win_pct", 0.50)
     home_flag = float(team_stats.get("home", 0))
 
-    X_live = np.array([[t_pts - o_pts, t_wpct - o_wpct, home_flag]])
-    win_prob = float(model.predict_proba(X_live)[0][1])
+    logit = (WIN_PROB_COEF["pts_diff"] * (t_pts - o_pts)
+             + WIN_PROB_COEF["wpct_diff"] * (t_wpct - o_wpct)
+             + WIN_PROB_COEF["home"] * home_flag)
+    win_prob = 1.0 / (1.0 + np.exp(-logit))
+    win_prob = max(0.05, min(0.95, win_prob))
 
     print(f"   🧮 Quant Engine → Win Probability: {win_prob:.2%}")
     return round(win_prob, 4)
