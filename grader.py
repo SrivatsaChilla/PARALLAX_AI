@@ -36,6 +36,37 @@ sb = create_client(_sb_url, _sb_key)
 MIN_AGE_HOURS = 1
 
 
+# ─── PURE VERDICT LOGIC (unit-tested in tests/) ───
+def grade_stock_verdict(verdict: str, pred_close: float, next_close: float) -> Optional[bool]:
+    """Was the stock verdict right? True/False, or None if unrecognized.
+
+    BUY → expects up, SELL/AVOID → expects down, HOLD → expects flat (±1%).
+    """
+    v = str(verdict).upper().strip()
+    change_pct = (next_close - pred_close) / pred_close if pred_close else 0.0
+    if "BUY" in v:
+        return next_close > pred_close
+    if "SELL" in v or "AVOID" in v:
+        return next_close < pred_close
+    if "HOLD" in v:
+        return abs(change_pct) < 0.01
+    return None
+
+
+def predicted_team_win(verdict: str) -> Optional[bool]:
+    """True if the verdict predicts a win, False a loss, None if unparseable.
+
+    Handles the new '<TEAM> WINS/LOSES' format and legacy bare 'YES'/'NO'.
+    """
+    v = str(verdict).strip().upper()
+    tokens = set(v.split())
+    if v == "YES" or "WIN" in tokens or "WINS" in tokens:
+        return True
+    if v == "NO" or "LOSE" in tokens or "LOSES" in tokens:
+        return False
+    return None
+
+
 def _parse_dateish(value: str) -> Optional[date]:
     if not value:
         return None
@@ -102,15 +133,8 @@ def grade_stocks(row: dict) -> Optional[bool]:
         change_pct = (next_close - pred_close) / pred_close
 
         verdict = row["llm_verdict"].upper().strip()
-
-        if "BUY" in verdict:
-            correct = next_close > pred_close
-        elif "SELL" in verdict or "AVOID" in verdict:
-            # AVOID expects underperformance — graded like SELL.
-            correct = next_close < pred_close
-        elif "HOLD" in verdict:
-            correct = abs(change_pct) < 0.01  # within 1%
-        else:
+        correct = grade_stock_verdict(verdict, pred_close, next_close)
+        if correct is None:
             print(f"   ⚠️ Unknown verdict '{verdict}' for {ticker} — skipping")
             return None
 
@@ -188,16 +212,9 @@ def grade_sports(row: dict) -> Optional[bool]:
 
         wl = game_row.get("WL", "")
         team_won = wl == "W"
-        # New verdict format is "<TEAM> WINS" / "<TEAM> LOSES". Old rows still
-        # use bare "YES" / "NO" — accept both so historical grading keeps working.
-        v = row["llm_verdict"].strip().upper()
-        tokens = set(v.split())
-        if v == "YES" or "WIN" in tokens or "WINS" in tokens:
-            predicted_win = True
-        elif v == "NO" or "LOSE" in tokens or "LOSES" in tokens:
-            predicted_win = False
-        else:
-            print(f"   ⚠️ Unknown sports verdict '{v}' for {team_name} — skipping")
+        predicted_win = predicted_team_win(row["llm_verdict"])
+        if predicted_win is None:
+            print(f"   ⚠️ Unknown sports verdict '{row['llm_verdict']}' for {team_name} — skipping")
             return None
         correct = team_won == predicted_win
 
