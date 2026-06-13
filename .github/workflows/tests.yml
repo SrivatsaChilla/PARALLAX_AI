@@ -27,4 +27,4 @@ jobs:
           GEMINI_API_KEY: test-key
           SUPABASE_URL: https://test.supabase.co
           SUPABASE_KEY: test-key
-        run: pytest -q
+        run: python -m pytest -q
