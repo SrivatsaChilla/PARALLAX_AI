@@ -81,6 +81,178 @@ def auto_scroll():
     components.html('<script>window.parent.document.querySelector(".main")'
         '.scrollTo({top:window.parent.document.querySelector(".main").scrollHeight,behavior:"smooth"});</script>', height=0)
 
+# ─── CACHED FETCHERS (errors raise so they are never cached) ───
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_stocks_ctx(ticker, engine):
+    ctx = prepare_stocks_context(ticker, engine=engine)
+    if ctx.get("error"):
+        raise RuntimeError(ctx.get("summary", f"Could not fetch data for {ticker}."))
+    return ctx
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_nba_ctx(subject):
+    ctx = prepare_nba_context(subject)
+    if ctx.get("error"):
+        raise RuntimeError(ctx.get("summary", f"Could not fetch NBA data for {subject}."))
+    return ctx
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def cached_ticker(subject):
+    return resolve_ticker(subject)
+
+# ─── RESULT RENDERERS (shared by the live run and session-state replay) ───
+def render_stocks_chart(ctx):
+    raw = ctx.get("price_history", [])
+    kronos = ctx.get("kronos")
+    if not raw:
+        return
+    df = pd.DataFrame(raw); df["Date"] = pd.to_datetime(df["Date"])
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["Date"],y=df["Close"],mode="lines",name="CLOSE",
+        line=dict(color="#38bdf8",width=2),fill="tozeroy",fillcolor="rgba(56,189,248,0.04)"))
+    if kronos and kronos.get("forecast_path"):
+        kdf = pd.DataFrame(kronos["forecast_path"]); kdf["Date"] = pd.to_datetime(kdf["Date"])
+        kx = [df["Date"].iloc[-1]] + list(kdf["Date"])
+        last_c = df["Close"].iloc[-1]
+        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["High"].tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["Low"].tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(167,139,250,0.10)",showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=kx,y=[last_c]+kdf["Close"].tolist(),
+            mode="lines",name="KRONOS",line=dict(color="#a78bfa",width=1.8,dash="dot")))
+        chart_title = "30D PRICE + KRONOS NEURAL FORECAST"
+    else:
+        x = np.arange(len(df))
+        slope, intercept = np.polyfit(x, df["Close"].values, 1)
+        fd = pd.bdate_range(df["Date"].iloc[-1]+pd.Timedelta(days=1), periods=7)
+        fx = np.arange(len(df), len(df)+7); fc = slope*fx+intercept
+        rs = np.std(df["Close"].values-(slope*x+intercept)); sp = rs*np.sqrt(np.arange(1,8))
+        fig.add_trace(go.Scatter(x=list(fd),y=(fc+sp).tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=list(fd),y=(fc-sp).tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(56,189,248,0.06)",showlegend=False,hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=[df["Date"].iloc[-1]]+list(fd),y=[df["Close"].iloc[-1]]+fc.tolist(),
+            mode="lines",name="FORECAST",line=dict(color="#a1a1aa",width=1.5,dash="dot")))
+        chart_title = "30D PRICE + 7D FORECAST"
+    fig.add_vline(x=df["Date"].iloc[-1],line_dash="dash",line_color="rgba(255,255,255,0.06)",line_width=1)
+    make_chart(fig, title=dict(text=chart_title,font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
+        yaxis=dict(showgrid=False,tickprefix="$",tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
+        height=340,showlegend=True,legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)",orientation="h",yanchor="bottom",y=1.02,xanchor="right",x=1))
+
+def render_debate_panel(bull, bear, judge_summary):
+    H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
+    H(debate_msg("BULL","Independent Analysis",bull))
+    H(debate_msg("BEAR","Independent Analysis",bear))
+    H(debate_msg("JUDGE","Final Ruling",judge_summary))
+    H('</div>')
+
+def render_stocks_sidebar(ctx, result):
+    tech = ctx.get("technicals", {})
+    catalysts = ctx.get("catalysts", {})
+    signal = result.get("signal", {})
+    score_val = int(signal.get("signal_score", 50))
+    H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
+    _v = signal.get("model_verdict", result["verdict"])
+    H(f'<div class="verdict-badge {verdict_class(_v)}">{html.escape(_v)}</div>')
+    H(f'<div class="target-subject">Target Subject: {html.escape(ctx["name"])} ({html.escape(ctx["ticker"])})</div>')
+    H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
+      f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
+      f'{html.escape(result.get("confidence","N/A"))}</span></div>')
+    proj = result.get("projections",{})
+    if any(v!="N/A" for v in proj.values()):
+        H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(risk-adjusted drift)</span></div>')
+        for k,lb in [("one_day","1-Day"),("one_week","1-Week"),("one_month","1-Month"),("one_year","1-Year")]:
+            v=proj.get(k,"N/A"); c="#22c55e" if v.startswith("+") else "#ef4444" if v.startswith("-") else "#a1a1aa"
+            H(f'<div class="proj-row"><span class="proj-label">{lb}</span><span style="color:{c};font-weight:600">{v}</span></div>')
+    signal_components = signal.get("components", {})
+    if signal_components:
+        H('<div class="side-section-title">SIGNAL INPUTS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
+        render_alpha_bar("Projection", signal_components.get("projection", 50))
+        H(f'<div class="proj-row"><span class="proj-label">Risk Penalty</span>'
+          f'<span style="color:#f59e0b;font-weight:600">-{signal_components.get("risk_penalty", 0)}</span></div>')
+    alpha = result.get("alpha_factors",{})
+    H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
+    render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
+    render_alpha_bar("Valuation", alpha.get("valuation",50))
+    render_alpha_bar("Sentiment", alpha.get("sentiment",50))
+    if catalysts:
+        H('<div class="side-section-title">CATALYSTS</div>')
+        render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
+        for item in catalysts.get("items", [])[:3]:
+            title = html.escape(item.get("title", "Untitled"))
+            source = html.escape(item.get("source", "News"))
+            H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
+              f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
+    if tech.get("annualized_vol"):
+        H(f'<div class="side-section-title">RISK</div>')
+        H(f'<div class="proj-row"><span class="proj-label">Ann. Volatility</span>'
+          f'<span style="color:#f59e0b;font-weight:600">{tech["annualized_vol"]}%</span></div>')
+
+def render_nba_chart(ctx):
+    raw = ctx.get("game_log_data",[])
+    if not raw:
+        return
+    team_name = ctx["team_name"]
+    df = pd.DataFrame(raw)
+    at,ao = df["Team_PTS"].mean(), df["Opp_PTS"].mean()
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=df["Date"],y=df["Team_PTS"],name=team_name.upper(),marker_color="#38bdf8"))
+    fig.add_trace(go.Bar(x=df["Date"],y=df["Opp_PTS"],name="OPPONENT",marker_color="rgba(255,255,255,0.06)"))
+    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[at],marker_color="rgba(56,189,248,0.15)",marker_line=dict(color="#38bdf8",width=1.5),showlegend=False))
+    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[ao],marker_color="rgba(255,255,255,0.03)",marker_line=dict(color="rgba(255,255,255,0.1)",width=1.5),showlegend=False))
+    fig.add_hline(y=at+ao,line_dash="dash",line_color="#a1a1aa",
+        annotation_text=f"O/U {at+ao:.0f}",annotation_position="top left",
+        annotation_font=dict(color="#a1a1aa",size=11,family="JetBrains Mono"))
+    make_chart(fig, title=dict(text="RECENT GAMES + PROJECTION",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
+        barmode="stack",height=340,yaxis=dict(showgrid=False,
+        title=dict(text="POINTS",font=dict(family="JetBrains Mono",size=11,color="#52525b")),
+        tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
+        legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)"))
+
+def render_nba_sidebar(ctx, result):
+    catalysts = ctx.get("catalysts", {})
+    wp = int(result.get("win_probability",0)*100)
+    H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
+    H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
+    H(f'<div class="target-subject">Target Subject: {html.escape(ctx["team_name"])}</div>')
+    todays = ctx.get("todays_game","")
+    next_game = ctx.get("next_game","")
+    standing = ctx.get("standing","")
+    if todays and todays != "No game scheduled today.":
+        H(f'<div class="info-badge game-badge">TODAY · {html.escape(todays)}</div>')
+    if next_game:
+        H(f'<div class="info-badge game-badge">NEXT · {html.escape(next_game)}</div>')
+    if standing and standing != "Standing unavailable.":
+        H(f'<div class="info-badge standing-badge">RANK · {html.escape(standing)}</div>')
+    alpha = result.get("alpha_factors",{})
+    H('<div class="side-section-title">ALPHA FACTORS</div>')
+    render_alpha_bar("Offense", alpha.get("offense",50))
+    render_alpha_bar("Defense", alpha.get("defense",50))
+    render_alpha_bar("Matchup", alpha.get("matchup",50))
+    if catalysts:
+        H('<div class="side-section-title">CATALYSTS</div>')
+        render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
+        for item in catalysts.get("items", [])[:3]:
+            title = html.escape(item.get("title", "Untitled"))
+            source = html.escape(item.get("source", "News"))
+            H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
+              f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
+
+def render_saved_analysis(a):
+    """Re-draw a completed analysis from session state (no API or LLM calls)."""
+    H('<hr class="divider">')
+    H(f'<div class="pstep"><span class="pdot done"></span> Last analysis — '
+      f'<b>{html.escape(str(a.get("subject","")))}</b> · {html.escape(str(a.get("query",""))[:60])}</div>')
+    col_main, col_side = st.columns([7, 3])
+    if a["domain"] == "stocks":
+        with col_main:
+            render_stocks_chart(a["ctx"])
+            render_debate_panel(a["bull"], a["bear"], a["result"].get("summary",""))
+        with col_side:
+            render_stocks_sidebar(a["ctx"], a["result"])
+    else:
+        with col_main:
+            render_nba_chart(a["ctx"])
+            render_debate_panel(a["bull"], a["bear"], a["result"].get("summary",""))
+        with col_side:
+            render_nba_sidebar(a["ctx"], a["result"])
+
 if "history" not in st.session_state:
     st.session_state.history = []
 if "mode" not in st.session_state:
@@ -96,9 +268,13 @@ with st.sidebar:
     if page == "NEW ANALYSIS":
         st.markdown("### QUERY LOG")
         if st.session_state.history:
-            for e in reversed(st.session_state.history[-10:]):
-                tag = "[STK]" if e["domain"] == "stocks" else "[NBA]"
-                st.markdown(f"`{tag}` **{e['subject']}** — _{e['query'][:50]}_")
+            def _load_hist(entry):
+                st.session_state.last_analysis = entry
+            for i, e in enumerate(reversed(st.session_state.history[-10:])):
+                tag = "STK" if e["domain"] == "stocks" else "NBA"
+                st.button(f"[{tag}] {e['subject']} — {e['query'][:32]}",
+                          key=f"hist_{i}", use_container_width=True,
+                          on_click=_load_hist, args=(e,), type="secondary")
         else:
             st.markdown("_no queries logged_")
     st.markdown("---\n### RUNTIME\nGroq · Gemini · yFinance · nba_api · Supabase")
@@ -188,7 +364,7 @@ if page == "NEW ANALYSIS":
         if domain == "stocks":
             s2 = st.empty()
             s2.markdown(step_html("run", "Resolving ticker…"), unsafe_allow_html=True)
-            ticker = resolve_ticker(subject)
+            ticker = cached_ticker(subject)
             s2.markdown(step_html("done", f"Ticker: <b>{ticker}</b>"), unsafe_allow_html=True)
 
             s3 = st.empty()
@@ -196,53 +372,21 @@ if page == "NEW ANALYSIS":
             fetch_msg = (f"Fetching data + running Kronos neural forecast for {ticker}…"
                          if use_kronos else f"Fetching data for {ticker}…")
             s3.markdown(step_html("run", fetch_msg), unsafe_allow_html=True)
-            ctx = prepare_stocks_context(ticker, engine="kronos" if use_kronos else "quant")
-            if ctx.get("error"):
+            try:
+                ctx = fetch_stocks_ctx(ticker, "kronos" if use_kronos else "quant")
+            except Exception as e:
                 s3.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
-                H(err_html(ctx["summary"]))
+                H(err_html(e))
                 auto_scroll(); st.stop()
             loaded_msg = "Data loaded · Kronos forecast ready" if ctx.get("kronos") else "Data loaded"
             s3.markdown(step_html("done", loaded_msg), unsafe_allow_html=True)
             if ctx.get("kronos_error"):
                 H(f'<div class="warn-card">[!!] Kronos forecast unavailable — using quant projections. ({html.escape(str(ctx["kronos_error"]))})</div>')
-            st.session_state.history.append({"domain":"stocks","subject":ticker,"query":user_query})
 
             col_main, col_side = st.columns([7, 3])
 
             with col_main:
-                raw = ctx.get("price_history", [])
-                kronos = ctx.get("kronos")
-                if raw:
-                    df = pd.DataFrame(raw); df["Date"] = pd.to_datetime(df["Date"])
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(x=df["Date"],y=df["Close"],mode="lines",name="CLOSE",
-                        line=dict(color="#38bdf8",width=2),fill="tozeroy",fillcolor="rgba(56,189,248,0.04)"))
-                    if kronos and kronos.get("forecast_path"):
-                        # ── Kronos neural forecast: real predicted OHLC path + high/low band ──
-                        kdf = pd.DataFrame(kronos["forecast_path"]); kdf["Date"] = pd.to_datetime(kdf["Date"])
-                        kx = [df["Date"].iloc[-1]] + list(kdf["Date"])
-                        last_c = df["Close"].iloc[-1]
-                        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["High"].tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
-                        fig.add_trace(go.Scatter(x=list(kdf["Date"]),y=kdf["Low"].tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(167,139,250,0.10)",showlegend=False,hoverinfo="skip"))
-                        fig.add_trace(go.Scatter(x=kx,y=[last_c]+kdf["Close"].tolist(),
-                            mode="lines",name="KRONOS",line=dict(color="#a78bfa",width=1.8,dash="dot")))
-                        chart_title = "30D PRICE + KRONOS NEURAL FORECAST"
-                    else:
-                        # ── Default: linear trend projection ──
-                        x = np.arange(len(df))
-                        slope, intercept = np.polyfit(x, df["Close"].values, 1)
-                        fd = pd.bdate_range(df["Date"].iloc[-1]+pd.Timedelta(days=1), periods=7)
-                        fx = np.arange(len(df), len(df)+7); fc = slope*fx+intercept
-                        rs = np.std(df["Close"].values-(slope*x+intercept)); sp = rs*np.sqrt(np.arange(1,8))
-                        fig.add_trace(go.Scatter(x=list(fd),y=(fc+sp).tolist(),mode="lines",line=dict(width=0),showlegend=False,hoverinfo="skip"))
-                        fig.add_trace(go.Scatter(x=list(fd),y=(fc-sp).tolist(),mode="lines",line=dict(width=0),fill="tonexty",fillcolor="rgba(56,189,248,0.06)",showlegend=False,hoverinfo="skip"))
-                        fig.add_trace(go.Scatter(x=[df["Date"].iloc[-1]]+list(fd),y=[df["Close"].iloc[-1]]+fc.tolist(),
-                            mode="lines",name="FORECAST",line=dict(color="#a1a1aa",width=1.5,dash="dot")))
-                        chart_title = "30D PRICE + 7D FORECAST"
-                    fig.add_vline(x=df["Date"].iloc[-1],line_dash="dash",line_color="rgba(255,255,255,0.06)",line_width=1)
-                    make_chart(fig, title=dict(text=chart_title,font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
-                        yaxis=dict(showgrid=False,tickprefix="$",tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
-                        height=340,showlegend=True,legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)",orientation="h",yanchor="bottom",y=1.02,xanchor="right",x=1))
+                render_stocks_chart(ctx)
 
                 H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
                 ds = ctx["data_summary"] + ctx["vol_summary"]
@@ -301,78 +445,30 @@ if page == "NEW ANALYSIS":
                 H('</div>')
 
             with col_side:
-                signal = result.get("signal", {})
-                score_val = int(signal.get("signal_score", 50))
-                H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
-                _v = signal.get("model_verdict", result["verdict"])
-                H(f'<div class="verdict-badge {verdict_class(_v)}">{html.escape(_v)}</div>')
-                H(f'<div class="target-subject">Target Subject: {html.escape(ctx["name"])} ({html.escape(ctx["ticker"])})</div>')
-                H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
-                  f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
-                  f'{html.escape(result.get("confidence","N/A"))}</span></div>')
-                proj = result.get("projections",{})
-                if any(v!="N/A" for v in proj.values()):
-                    H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(risk-adjusted drift)</span></div>')
-                    for k,lb in [("one_day","1-Day"),("one_week","1-Week"),("one_month","1-Month"),("one_year","1-Year")]:
-                        v=proj.get(k,"N/A"); c="#22c55e" if v.startswith("+") else "#ef4444" if v.startswith("-") else "#a1a1aa"
-                        H(f'<div class="proj-row"><span class="proj-label">{lb}</span><span style="color:{c};font-weight:600">{v}</span></div>')
-                signal_components = signal.get("components", {})
-                if signal_components:
-                    H('<div class="side-section-title">SIGNAL INPUTS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
-                    render_alpha_bar("Projection", signal_components.get("projection", 50))
-                    H(f'<div class="proj-row"><span class="proj-label">Risk Penalty</span>'
-                      f'<span style="color:#f59e0b;font-weight:600">-{signal_components.get("risk_penalty", 0)}</span></div>')
-                alpha = result.get("alpha_factors",{})
-                H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
-                render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
-                render_alpha_bar("Valuation", alpha.get("valuation",50))
-                render_alpha_bar("Sentiment", alpha.get("sentiment",50))
-                if catalysts:
-                    H('<div class="side-section-title">CATALYSTS</div>')
-                    render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
-                    for item in catalysts.get("items", [])[:3]:
-                        title = html.escape(item.get("title", "Untitled"))
-                        source = html.escape(item.get("source", "News"))
-                        H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
-                          f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
-                if tech.get("annualized_vol"):
-                    H(f'<div class="side-section-title">RISK</div>')
-                    H(f'<div class="proj-row"><span class="proj-label">Ann. Volatility</span>'
-                      f'<span style="color:#f59e0b;font-weight:600">{tech["annualized_vol"]}%</span></div>')
+                render_stocks_sidebar(ctx, result)
+
+            analysis = {"domain":"stocks","subject":ticker,"query":user_query,
+                        "ctx":ctx,"bull":bull_r1.strip(),"bear":bear_r1.strip(),"result":result}
+            st.session_state.last_analysis = analysis
+            st.session_state.history = (st.session_state.history + [analysis])[-12:]
 
         # ════════ NBA ════════
         elif domain == "sports":
             s2 = st.empty()
             s2.markdown(step_html("run", f"Fetching NBA data for {subject}…"), unsafe_allow_html=True)
-            ctx = prepare_nba_context(subject)
-            if ctx.get("error"):
+            try:
+                ctx = fetch_nba_ctx(subject)
+            except Exception as e:
                 s2.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
-                H(err_html(ctx["summary"]))
+                H(err_html(e))
                 auto_scroll(); st.stop()
             s2.markdown(step_html("done", f"Data loaded for <b>{ctx['team_name']}</b>"), unsafe_allow_html=True)
-            st.session_state.history.append({"domain":"sports","subject":subject,"query":user_query})
 
             team_name = ctx["team_name"]
             col_main, col_side = st.columns([7, 3])
 
             with col_main:
-                raw = ctx.get("game_log_data",[])
-                if raw:
-                    df = pd.DataFrame(raw)
-                    at,ao = df["Team_PTS"].mean(), df["Opp_PTS"].mean()
-                    fig = go.Figure()
-                    fig.add_trace(go.Bar(x=df["Date"],y=df["Team_PTS"],name=team_name.upper(),marker_color="#38bdf8"))
-                    fig.add_trace(go.Bar(x=df["Date"],y=df["Opp_PTS"],name="OPPONENT",marker_color="rgba(255,255,255,0.06)"))
-                    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[at],marker_color="rgba(56,189,248,0.15)",marker_line=dict(color="#38bdf8",width=1.5),showlegend=False))
-                    fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[ao],marker_color="rgba(255,255,255,0.03)",marker_line=dict(color="rgba(255,255,255,0.1)",width=1.5),showlegend=False))
-                    fig.add_hline(y=at+ao,line_dash="dash",line_color="#a1a1aa",
-                        annotation_text=f"O/U {at+ao:.0f}",annotation_position="top left",
-                        annotation_font=dict(color="#a1a1aa",size=11,family="JetBrains Mono"))
-                    make_chart(fig, title=dict(text="RECENT GAMES + PROJECTION",font=dict(size=12,color="#a1a1aa",family="JetBrains Mono")),
-                        barmode="stack",height=340,yaxis=dict(showgrid=False,
-                        title=dict(text="POINTS",font=dict(family="JetBrains Mono",size=11,color="#52525b")),
-                        tickfont=dict(family="JetBrains Mono",color="#a1a1aa")),
-                        legend=dict(font=dict(color="#a1a1aa",size=10,family="JetBrains Mono"),bgcolor="rgba(0,0,0,0)"))
+                render_nba_chart(ctx)
 
                 H('<div class="debate-live-panel"><div class="side-section-title">INDEPENDENT ANALYSES</div>')
                 ds = ctx["data_summary"]
@@ -415,32 +511,12 @@ if page == "NEW ANALYSIS":
                 H('</div>')
 
             with col_side:
-                wp = int(result.get("win_probability",0)*100)
-                H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
-                H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
-                H(f'<div class="target-subject">Target Subject: {html.escape(team_name)}</div>')
-                todays = ctx.get("todays_game","")
-                next_game = ctx.get("next_game","")
-                standing = ctx.get("standing","")
-                if todays and todays != "No game scheduled today.":
-                    H(f'<div class="info-badge game-badge">TODAY · {html.escape(todays)}</div>')
-                if next_game:
-                    H(f'<div class="info-badge game-badge">NEXT · {html.escape(next_game)}</div>')
-                if standing and standing != "Standing unavailable.":
-                    H(f'<div class="info-badge standing-badge">RANK · {html.escape(standing)}</div>')
-                alpha = result.get("alpha_factors",{})
-                H('<div class="side-section-title">ALPHA FACTORS</div>')
-                render_alpha_bar("Offense", alpha.get("offense",50))
-                render_alpha_bar("Defense", alpha.get("defense",50))
-                render_alpha_bar("Matchup", alpha.get("matchup",50))
-                if catalysts:
-                    H('<div class="side-section-title">CATALYSTS</div>')
-                    render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
-                    for item in catalysts.get("items", [])[:3]:
-                        title = html.escape(item.get("title", "Untitled"))
-                        source = html.escape(item.get("source", "News"))
-                        H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
-                          f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
+                render_nba_sidebar(ctx, result)
+
+            analysis = {"domain":"sports","subject":team_name,"query":user_query,
+                        "ctx":ctx,"bull":bull_r1.strip(),"bear":bear_r1.strip(),"result":result}
+            st.session_state.last_analysis = analysis
+            st.session_state.history = (st.session_state.history + [analysis])[-12:]
 
         # ════════ OUT OF SCOPE ════════
         elif domain == "out_of_scope":
@@ -452,8 +528,11 @@ if page == "NEW ANALYSIS":
             H('<div class="err-card">[ERR] Unexpected routing error.</div>')
         auto_scroll()
 
-    elif run_clicked and not user_query:
-        H('<div class="warn-card">[!!] Empty query — pick an example above or type your own.</div>')
+    else:
+        if run_clicked and not user_query:
+            H('<div class="warn-card">[!!] Empty query — pick an example above or type your own.</div>')
+        if st.session_state.get("last_analysis"):
+            render_saved_analysis(st.session_state.last_analysis)
 
 # ════════════════════════════════════════
 #  LEADERBOARD
