@@ -4,7 +4,8 @@ import time, os, html, numpy as np, pandas as pd, plotly.graph_objects as go
 from datetime import datetime, timezone
 from first_agent import (route_query, resolve_ticker, supabase_client,
                          prepare_stocks_context, run_stocks_judge, call_debate_agent,
-                         prepare_nba_context, run_nba_judge)
+                         prepare_nba_context, run_nba_judge,
+                         fetch_market_regime, compute_stock_signal)
 
 st.set_page_config(page_title="PARALLAX", page_icon="◆", layout="wide", initial_sidebar_state="auto")
 with open("styles.css") as f:
@@ -66,6 +67,20 @@ def render_alpha_bar(label, value):
       f'style="width:{value}%;background:linear-gradient(90deg,{color}b3,{color});'
       f'box-shadow:0 0 10px {color}59"></div></div>')
 
+def render_sentiment_bar(value, rationale=""):
+    """Directional bar centered at 0: bullish (green, right) vs bearish (red, left). value −100..100."""
+    value = max(-100, min(100, int(value)))
+    color = "#22c55e" if value > 8 else "#ef4444" if value < -8 else "#a1a1aa"
+    label = "BULLISH" if value > 8 else "BEARISH" if value < -8 else "NEUTRAL"
+    half = abs(value) / 2  # 0..50% of full track width
+    left = (50 - half) if value < 0 else 50
+    H(f'<div class="alpha-row"><div class="alpha-label">News Sentiment</div>'
+      f'<div class="alpha-value" style="color:{color}">{label} {value:+d}</div></div>'
+      f'<div class="senti-track"><div class="senti-mid"></div>'
+      f'<div class="senti-fill" style="left:{left}%;width:{half}%;background:{color};box-shadow:0 0 10px {color}80"></div></div>')
+    if rationale:
+        H(f'<div class="senti-rationale">{html.escape(str(rationale))}</div>')
+
 def debate_msg(agent, round_label, text):
     icons = {"BULL": "▲", "BEAR": "▼", "JUDGE": "⚖"}
     css = agent.lower()
@@ -99,6 +114,11 @@ def fetch_nba_ctx(subject):
 @st.cache_data(ttl=3600, show_spinner=False)
 def cached_ticker(subject):
     return resolve_ticker(subject)
+
+@st.cache_data(ttl=600, show_spinner=False)
+def cached_regime():
+    # Market-wide backdrop (VIX/oil/S&P) — shared across all tickers, 10-min TTL.
+    return fetch_market_regime()
 
 # ─── RESULT RENDERERS (shared by the live run and session-state replay) ───
 def render_stocks_chart(ctx):
@@ -154,6 +174,22 @@ def render_stocks_sidebar(ctx, result):
     H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
       f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
       f'{html.escape(result.get("confidence","N/A"))}</span></div>')
+    # ── MARKET CONTEXT: macro regime + directional news sentiment ──
+    regime = ctx.get("regime", {})
+    if regime.get("available"):
+        rlabel = regime.get("label", "NEUTRAL")
+        rcolor = "#22c55e" if rlabel == "RISK-ON" else "#ef4444" if rlabel == "RISK-OFF" else "#f59e0b"
+        H('<div class="side-section-title">MARKET CONTEXT <span style="font-size:0.55rem;color:#52525b">(macro backdrop)</span></div>')
+        H(f'<div class="proj-row"><span class="proj-label">Regime</span>'
+          f'<span style="color:{rcolor};font-weight:700">{html.escape(rlabel)} · {regime.get("regime_score",50)}/100</span></div>')
+        H(f'<div class="proj-row"><span class="proj-label">VIX (fear)</span>'
+          f'<span style="color:#a1a1aa;font-weight:600">{regime.get("vix","?")}</span></div>')
+        for lbl, key in [("Oil 5d", "oil_5d"), ("S&P 20d", "spx_20d")]:
+            v = regime.get(key, 0); c = "#22c55e" if v > 0 else "#ef4444" if v < 0 else "#a1a1aa"
+            H(f'<div class="proj-row"><span class="proj-label">{lbl}</span>'
+              f'<span style="color:{c};font-weight:600">{v:+.1f}%</span></div>')
+    if catalysts:
+        render_sentiment_bar(catalysts.get("sentiment", 0), catalysts.get("sentiment_rationale", ""))
     proj = result.get("projections",{})
     if any(v!="N/A" for v in proj.values()):
         H('<div class="side-section-title">PROJECTED OUTLOOK <span style="font-size:0.55rem;color:#52525b">(risk-adjusted drift)</span></div>')
@@ -166,6 +202,11 @@ def render_stocks_sidebar(ctx, result):
         render_alpha_bar("Projection", signal_components.get("projection", 50))
         H(f'<div class="proj-row"><span class="proj-label">Risk Penalty</span>'
           f'<span style="color:#f59e0b;font-weight:600">-{signal_components.get("risk_penalty", 0)}</span></div>')
+        ext = signal_components.get("external_adj")
+        if ext is not None:
+            ec = "#22c55e" if ext > 0 else "#ef4444" if ext < 0 else "#a1a1aa"
+            H(f'<div class="proj-row"><span class="proj-label">News + Macro Tilt</span>'
+              f'<span style="color:{ec};font-weight:600">{ext:+.1f}</span></div>')
     alpha = result.get("alpha_factors",{})
     H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
     render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
@@ -373,11 +414,17 @@ if page == "NEW ANALYSIS":
                          if use_kronos else f"Fetching data for {ticker}…")
             s3.markdown(step_html("run", fetch_msg), unsafe_allow_html=True)
             try:
-                ctx = fetch_stocks_ctx(ticker, "kronos" if use_kronos else "quant")
+                ctx = dict(fetch_stocks_ctx(ticker, "kronos" if use_kronos else "quant"))
             except Exception as e:
                 s3.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
                 H(err_html(e))
                 auto_scroll(); st.stop()
+            # Apply the market-wide regime to the signal (kept out of the cached,
+            # per-ticker context since the regime is shared across tickers).
+            regime = cached_regime()
+            ctx["regime"] = regime
+            ctx["signal"] = compute_stock_signal(ctx["technicals"], ctx["catalysts"],
+                                                 ticker=ctx["ticker"], regime=regime)
             loaded_msg = "Data loaded · Kronos forecast ready" if ctx.get("kronos") else "Data loaded"
             s3.markdown(step_html("done", loaded_msg), unsafe_allow_html=True)
             if ctx.get("kronos_error"):
@@ -407,6 +454,8 @@ if page == "NEW ANALYSIS":
                 ds += tech_line
                 catalysts = ctx.get("catalysts", {})
                 ds += f"\n\nCatalyst / News Context:\n{catalysts.get('summary', 'No catalyst context available.')}"
+                ds += (f"\n\nMacro & Sentiment Backdrop:\n  {regime.get('summary', 'Market regime unavailable.')}"
+                       f"\n  News sentiment: {catalysts.get('sentiment', 0):+d}/100 — {catalysts.get('sentiment_rationale', 'n/a')}")
 
                 if dm == "deep":
                     analyst_instr = (f'Provide a comprehensive 2-to-3 paragraph independent analysis. '

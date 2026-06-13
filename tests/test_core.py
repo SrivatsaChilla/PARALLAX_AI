@@ -126,3 +126,46 @@ def test_predicted_team_win():
     assert grader.predicted_team_win("YES") is True
     assert grader.predicted_team_win("NO") is False
     assert grader.predicted_team_win("maybe later") is None
+
+
+# ─── directional news sentiment ───
+def test_keyword_sentiment_direction():
+    pos = fa._keyword_sentiment([{"title": "Company beats earnings, stock surges to record"}])
+    neg = fa._keyword_sentiment([{"title": "Lawsuit and probe trigger downgrade, shares plunge"}])
+    assert pos > 0
+    assert neg < 0
+    assert fa._keyword_sentiment([]) == 0
+
+
+# ─── market regime ───
+def test_regime_score_calm_vs_stressed():
+    calm = fa._regime_score(vix=13, oil_5d=0.5, spx_20d=3.0)
+    stressed = fa._regime_score(vix=30, oil_5d=10.0, spx_20d=-5.0)
+    assert calm < 40 and fa._regime_label(calm) == "RISK-ON"
+    assert stressed > 60 and fa._regime_label(stressed) == "RISK-OFF"
+
+def test_regime_score_clamped():
+    assert 0 <= fa._regime_score(vix=99, oil_5d=50, spx_20d=-50) <= 100
+    assert 0 <= fa._regime_score(vix=5, oil_5d=0, spx_20d=40) <= 100
+
+
+# ─── external tilt folded into the signal ───
+def _tech():
+    return {"alpha_factors": {"momentum": 50, "valuation": 50, "sentiment": 50},
+            "projections": {"one_week": "0%", "one_month": "0%"}, "annualized_vol": 20}
+
+def test_bullish_news_raises_score():
+    base = fa.compute_stock_signal(_tech(), {"sentiment": 0}, ticker="X")
+    bull = fa.compute_stock_signal(_tech(), {"sentiment": 90}, ticker="X")
+    assert bull["signal_score"] > base["signal_score"]
+
+def test_riskoff_regime_lowers_score():
+    base = fa.compute_stock_signal(_tech(), {"sentiment": 0}, ticker="X")
+    riskoff = fa.compute_stock_signal(_tech(), {"sentiment": 0}, ticker="X",
+                                      regime={"regime_score": 90})
+    assert riskoff["signal_score"] < base["signal_score"]
+
+def test_external_adjustment_capped():
+    extreme = fa.compute_stock_signal(_tech(), {"sentiment": 100}, ticker="X",
+                                      regime={"regime_score": 0})
+    assert abs(extreme["components"]["external_adj"]) <= 12.0

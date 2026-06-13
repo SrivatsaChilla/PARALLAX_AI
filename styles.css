@@ -689,6 +689,36 @@ section[data-testid="stSidebar"] div[role="radiogroup"] label {
     transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* ─── DIRECTIONAL SENTIMENT BAR (centered at 0) ─── */
+.senti-track {
+    position: relative;
+    width: 100%;
+    height: 4px;
+    background: rgba(255,255,255,0.05);
+    border-radius: 3px;
+    margin-bottom: 4px;
+    overflow: hidden;
+}
+.senti-mid {
+    position: absolute;
+    left: 50%; top: -1px; bottom: -1px;
+    width: 1px;
+    background: rgba(255,255,255,0.18);
+}
+.senti-fill {
+    position: absolute;
+    top: 0; bottom: 0;
+    border-radius: 3px;
+    transition: left 0.8s cubic-bezier(0.22,1,0.36,1), width 0.8s cubic-bezier(0.22,1,0.36,1);
+}
+.senti-rationale {
+    font-family: var(--font-main);
+    font-size: 0.68rem;
+    color: var(--text-faint);
+    line-height: 1.4;
+    margin-bottom: 8px;
+}
+
 /* ─── PROJECTION ROWS ─── */
 .proj-row {
     display: flex;

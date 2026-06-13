@@ -199,6 +199,70 @@ def _score_catalyst_risk(items: list[dict]) -> int:
     return max(0, min(100, score))
 
 
+# ─── DIRECTIONAL NEWS SENTIMENT ───
+POSITIVE_NEWS_KW = {
+    "upgrade", "upgraded", "beats", "beat", "record", "surge", "surges", "soar",
+    "soars", "rally", "rallies", "approval", "approved", "partnership", "buyback",
+    "raised", "raises", "outperform", "strong", "growth", "wins", "win", "boost",
+    "jumps", "gains", "expansion", "launch", "breakthrough", "tops",
+}
+NEGATIVE_NEWS_KW = {
+    "lawsuit", "probe", "investigation", "downgrade", "downgraded", "recall",
+    "miss", "misses", "missed", "layoffs", "layoff", "sanction", "sanctions",
+    "war", "ban", "banned", "halt", "halted", "plunge", "plunges", "slump",
+    "fraud", "bankruptcy", "warning", "cuts", "cut", "weak", "decline", "falls",
+    "drop", "drops", "scandal", "delay", "delayed",
+}
+
+
+def _keyword_sentiment(items: list[dict]) -> int:
+    """Crude directional sentiment from headline keywords. −100 (bearish) .. +100 (bullish)."""
+    pos = neg = 0
+    for item in items:
+        title = item.get("title", "").lower()
+        pos += sum(1 for kw in POSITIVE_NEWS_KW if kw in title)
+        neg += sum(1 for kw in NEGATIVE_NEWS_KW if kw in title)
+    total = pos + neg
+    if total == 0:
+        return 0
+    return int(round((pos - neg) / total * 100))
+
+
+def score_news_sentiment(items: list[dict], subject: str = "") -> dict:
+    """Rate whether the headline flow is net bullish or bearish for `subject`.
+
+    Uses one fast Groq call; falls back to keyword tally on any failure.
+    Returns {sentiment: -100..100, confidence: 0..100, rationale, source}.
+    """
+    if not items:
+        return {"sentiment": 0, "confidence": 0,
+                "rationale": "No recent headlines.", "source": "none"}
+
+    headlines = "\n".join(f"- {i.get('title','')}" for i in items[:10])
+    prompt = (
+        f"You are a markets news analyst. Based ONLY on these recent headlines about "
+        f"{subject or 'the company'}, rate the net sentiment for the stock.\n\n"
+        f"{headlines}\n\n"
+        f'Respond with ONLY JSON: {{"sentiment": <int -100 to 100>, '
+        f'"confidence": <int 0 to 100>, "rationale": "<one short sentence>"}}\n'
+        f"sentiment: negative = bearish, positive = bullish, 0 = neutral/mixed."
+    )
+    try:
+        raw = generate(prompt, max_tokens=120, temperature=0.2)
+        parsed = _parse_llm_json(raw)
+        sentiment = int(max(-100, min(100, float(parsed.get("sentiment", 0)))))
+        confidence = int(max(0, min(100, float(parsed.get("confidence", 50)))))
+        rationale = str(parsed.get("rationale", "")).strip()[:200] or "No rationale provided."
+        return {"sentiment": sentiment, "confidence": confidence,
+                "rationale": rationale, "source": "llm"}
+    except Exception as e:
+        print(f"   ⚠️ News sentiment LLM failed ({e}); using keyword fallback.")
+        s = _keyword_sentiment(items)
+        return {"sentiment": s, "confidence": 40 if s else 20,
+                "rationale": "Keyword-based estimate (LLM unavailable).",
+                "source": "keyword"}
+
+
 def format_news_context(items: list[dict], risk_score: int, note: str = "") -> str:
     """Format catalysts for prompts."""
     lines = [f"Catalyst Risk Score: {risk_score}/100"]
@@ -240,9 +304,14 @@ def fetch_stock_catalysts(stock, ticker: str, company_name: str, sector: str = "
                 items.append(item)
 
     risk_score = _score_catalyst_risk(items)
+    sentiment = score_news_sentiment(items[:10], company_name or ticker)
     return {
         "items": items[:10],
         "risk_score": risk_score,
+        "sentiment": sentiment["sentiment"],
+        "sentiment_confidence": sentiment["confidence"],
+        "sentiment_rationale": sentiment["rationale"],
+        "sentiment_source": sentiment["source"],
         "summary": format_news_context(
             items[:10], risk_score,
             "Company headlines plus macro/geopolitical RSS queries. Treat as catalyst context, not confirmed causality."
@@ -265,6 +334,72 @@ def fetch_sports_catalysts(team_name: str, opponent_name: str = "") -> dict:
             "NBA news RSS focused on injuries, lineup changes, suspensions, and trades."
         ),
     }
+
+
+# ─── MARKET REGIME (macro / geopolitical backdrop) ───
+def _regime_score(vix: float, oil_5d: float, spx_20d: float) -> int:
+    """0-100 risk gauge. Higher = more risk-off (fear high, oil shocked, market falling)."""
+    score = 50.0
+    # VIX: ~13 calm, 20 elevated, 28+ high fear.
+    if vix:
+        score += (vix - 18.0) * 1.6
+    # Oil shock in either direction signals geopolitical stress (e.g. Iran war).
+    score += min(18.0, abs(oil_5d) * 1.2)
+    # Falling S&P adds risk; rising market relieves it.
+    score -= spx_20d * 1.5
+    return int(round(max(0, min(100, score))))
+
+
+def _regime_label(score: int) -> str:
+    return "RISK-ON" if score < 40 else "RISK-OFF" if score > 60 else "NEUTRAL"
+
+
+def _pct_change(series, lookback: int) -> float:
+    """Percent change over the last `lookback` bars of a price series."""
+    vals = [float(v) for v in series if v == v]  # drop NaNs
+    if len(vals) < 2:
+        return 0.0
+    ref = vals[-min(lookback + 1, len(vals))]
+    return (vals[-1] - ref) / ref * 100.0 if ref else 0.0
+
+
+def fetch_market_regime() -> dict:
+    """Snapshot the macro backdrop: VIX (fear), oil 5-day move (geopolitical
+    proxy), S&P 500 20-day trend. Returns a risk-on/off read shared across all
+    tickers. Meant to be cached at the app layer."""
+    vix = oil_5d = spx_20d = 0.0
+    try:
+        data = yf.download(["^VIX", "CL=F", "^GSPC"], period="2mo",
+                           progress=False, auto_adjust=True)["Close"]
+        vix = float(data["^VIX"].dropna().iloc[-1])
+        oil_5d = _pct_change(data["CL=F"].dropna().tolist(), 5)
+        spx_20d = _pct_change(data["^GSPC"].dropna().tolist(), 20)
+    except Exception as e:
+        print(f"   ⚠️ Market regime fetch failed: {e}")
+        return {"vix": 0, "oil_5d": 0, "spx_20d": 0, "regime_score": 50,
+                "label": "NEUTRAL", "flags": [], "available": False,
+                "summary": "Market regime data unavailable."}
+
+    score = _regime_score(vix, oil_5d, spx_20d)
+    label = _regime_label(score)
+    flags = []
+    if vix >= 28:
+        flags.append(f"VIX {vix:.0f} — high fear")
+    elif vix >= 20:
+        flags.append(f"VIX {vix:.0f} — elevated")
+    if abs(oil_5d) >= 6:
+        flags.append(f"Oil {oil_5d:+.0f}% (5d) — geopolitical stress")
+    if spx_20d <= -3:
+        flags.append(f"S&P 20d {spx_20d:+.0f}% — downtrend")
+    elif spx_20d >= 3:
+        flags.append(f"S&P 20d {spx_20d:+.0f}% — uptrend")
+
+    summary = (f"Market Regime: {label} ({score}/100 risk-off). "
+               f"VIX {vix:.1f}, Oil 5d {oil_5d:+.1f}%, S&P 20d {spx_20d:+.1f}%."
+               + (" " + "; ".join(flags) if flags else ""))
+    return {"vix": round(vix, 1), "oil_5d": round(oil_5d, 1),
+            "spx_20d": round(spx_20d, 1), "regime_score": score,
+            "label": label, "flags": flags, "available": True, "summary": summary}
 
 
 # ─── SUPABASE TRUTH LOOP ───
@@ -602,12 +737,24 @@ def _parse_projection(value: str) -> float:
         return 0.0
 
 
-def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str = "") -> dict:
+# Each external signal can move the score by up to its weight; the combined
+# news + regime adjustment is capped to ±EXTERNAL_CAP so outside info nudges
+# the quant fundamentals rather than overriding them.
+NEWS_W = 12.0
+REGIME_W = 12.0
+EXTERNAL_CAP = 12.0
+
+
+def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str = "",
+                         regime: dict = None) -> dict:
     """Build a deterministic sidebar signal from quant data, not LLM wording.
 
     When ``ticker`` is supplied the ``model_verdict`` is suffixed with it
-    (e.g. ``"BUY NVDA"``) so the sidebar matches the explicit Judge format."""
+    (e.g. ``"BUY NVDA"``) so the sidebar matches the explicit Judge format.
+    ``catalysts['sentiment']`` (−100..100) and ``regime['regime_score']``
+    (0-100 risk-off) apply a capped directional tilt to the score."""
     catalysts = catalysts or {}
+    regime = regime or {}
     alpha = technicals.get("alpha_factors", {})
     momentum = float(alpha.get("momentum", 50))
     valuation = float(alpha.get("valuation", 50))
@@ -625,7 +772,16 @@ def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str =
         projection_score * 0.25
     )
     risk_penalty = min(18, max(0, annual_vol - 35) * 0.25) + catalyst_risk * 0.12
-    signal_score = int(round(_clamp(raw_score - risk_penalty)))
+
+    # ── External tilts: directional news + market regime (capped nudge) ──
+    news_sent = float(catalysts.get("sentiment", 0) or 0)          # −100..100
+    news_tilt = (news_sent / 100.0) * NEWS_W
+    regime_tilt = 0.0
+    if regime.get("regime_score") is not None:
+        regime_tilt = -((float(regime["regime_score"]) - 50.0) / 50.0) * REGIME_W
+    external_adj = max(-EXTERNAL_CAP, min(EXTERNAL_CAP, news_tilt + regime_tilt))
+
+    signal_score = int(round(_clamp(raw_score - risk_penalty + external_adj)))
 
     if signal_score >= 72:
         model_verdict = "STRONG BUY"
@@ -649,6 +805,9 @@ def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str =
         "components": {
             "projection": int(round(projection_score)),
             "risk_penalty": round(risk_penalty, 1),
+            "news_tilt": round(news_tilt, 1),
+            "regime_tilt": round(regime_tilt, 1),
+            "external_adj": round(external_adj, 1),
         },
     }
 
@@ -847,6 +1006,10 @@ def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
         technicals = compute_technicals(stock, info)
         catalysts = fetch_stock_catalysts(stock, ticker.upper(), name, info.get("sector", ""))
 
+        # Surface directional news sentiment to the debaters/judge.
+        data_summary += (f"\nNews Sentiment: {catalysts.get('sentiment', 0):+d}/100 "
+                         f"({catalysts.get('sentiment_rationale', 'n/a')})")
+
         ctx = {"name": name, "ticker": ticker.upper(), "data_summary": data_summary,
                "vol_summary": vol_summary, "price_history": price_history,
                "technicals": technicals, "catalysts": catalysts}
@@ -914,6 +1077,11 @@ def run_stocks_judge(ctx: dict, original_query: str,
                 f"  Computed Sidebar Signal: {signal.get('model_verdict', 'N/A')} "
                 f"({signal.get('signal_score', 'N/A')}/100, conviction {signal.get('model_confidence', 'N/A')})\n")
     catalyst_ctx = f"\nCatalyst / News Context:\n{ctx.get('catalysts', {}).get('summary', 'No catalyst context available.')}\n"
+    _cat = ctx.get("catalysts", {})
+    _reg = ctx.get("regime", {})
+    macro_ctx = (f"\nMacro & Sentiment Backdrop:\n"
+                 f"  {_reg.get('summary', 'Market regime unavailable.')}\n"
+                 f"  News sentiment: {_cat.get('sentiment', 0):+d}/100 — {_cat.get('sentiment_rationale', 'n/a')}\n")
 
     prompt = f"""You are a Quantitative Equities Analyst and final arbiter. A client asked: "{original_query}"
 Live data for {ticker}:
@@ -921,6 +1089,7 @@ Live data for {ticker}:
 {ctx['vol_summary']}
 {tech_ctx}
 {catalyst_ctx}
+{macro_ctx}
 {debate_section}
 Respond with ONLY a JSON object, no other text:
 {{"verdict": "HOLD {ticker}", "confidence": "62%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
