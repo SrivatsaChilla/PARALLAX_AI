@@ -227,6 +227,15 @@ def test_conviction_bounds_and_neutral():
                                   {"sentiment": s - 50})
         assert 45 <= c["confidence"] <= 72
 
+def test_nba_data_quality():
+    q, note = fa.nba_data_quality({}, [{"Team_PTS": 110}])
+    assert q == "no_game" and note  # no scheduled game → illustrative
+    q, note = fa.nba_data_quality({"opponent_id": 1}, [])
+    assert q == "no_recent" and note  # game but no stats
+    q, note = fa.nba_data_quality({"opponent_id": 1}, [{"Team_PTS": 110}])
+    assert q == "ok" and note == ""
+
+
 def test_nba_confidence():
     assert fa.nba_confidence(0.5) == 50
     assert fa.nba_confidence(0.95) == fa.nba_confidence(0.05)  # symmetric in edge

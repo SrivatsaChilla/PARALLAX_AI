@@ -27,7 +27,7 @@ def make_chart(fig, **kw):
         hoverlabel=dict(bgcolor="#131316", bordercolor="#38bdf8",
             font=dict(family="JetBrains Mono", color="#fafafa", size=12)))
     d.update(kw); fig.update_layout(**d)
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 def verdict_class(v):
     """Map a verdict string to a sidebar glow state: pos / neg / neu."""
@@ -56,7 +56,7 @@ def render_gauge(score, label="AI SCORE"):
                           font_color=color, font_family="JetBrains Mono", showarrow=False),
                      dict(text=label, x=0.5, y=0.38, font_size=10,
                           font_color="#52525b", font_family="JetBrains Mono", showarrow=False)])
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 def render_alpha_bar(label, value):
     value = max(0, min(100, value))
@@ -93,8 +93,13 @@ def typing_html(agent):
     return f'<div class="debate-typing"><span class="typing-dot"></span><span class="typing-dot"></span><span class="typing-dot"></span> {agent} is thinking…</div>'
 
 def auto_scroll():
-    components.html('<script>window.parent.document.querySelector(".main")'
-        '.scrollTo({top:window.parent.document.querySelector(".main").scrollHeight,behavior:"smooth"});</script>', height=0)
+    # Cosmetic only — wrapped so a future Streamlit removal of components.html
+    # (deprecated) degrades to "no auto-scroll" instead of crashing the run.
+    try:
+        components.html('<script>window.parent.document.querySelector(".main")'
+            '.scrollTo({top:window.parent.document.querySelector(".main").scrollHeight,behavior:"smooth"});</script>', height=0)
+    except Exception:
+        pass
 
 # ─── CACHED FETCHERS (errors raise so they are never cached) ───
 @st.cache_data(ttl=300, show_spinner=False)
@@ -259,6 +264,8 @@ def render_nba_sidebar(ctx, result):
     H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
     H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
     H(f'<div class="target-subject">Target Subject: {html.escape(ctx["team_name"])}</div>')
+    if result.get("illustrative") or ctx.get("data_quality") == "no_game":
+        H('<div class="target-subject" style="color:#f59e0b">⚠ Illustrative — no live game</div>')
     H(f'<div class="proj-row"><span class="proj-label">Model Confidence</span>'
       f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("confidence","N/A"))}</span></div>')
     todays = ctx.get("todays_game","")
@@ -323,7 +330,7 @@ with st.sidebar:
             for i, e in enumerate(reversed(st.session_state.history[-10:])):
                 tag = "STK" if e["domain"] == "stocks" else "NBA"
                 st.button(f"[{tag}] {e['subject']} — {e['query'][:32]}",
-                          key=f"hist_{i}", use_container_width=True,
+                          key=f"hist_{i}", width="stretch",
                           on_click=_load_hist, args=(e,), type="secondary")
         else:
             st.markdown("_no queries logged_")
@@ -365,7 +372,7 @@ if page == "NEW ANALYSIS":
     def _set(q): st.session_state["query_input"]=q; st.session_state["auto_run"]=True
     cols = st.columns(len(EXAMPLES))
     for i,(l,q) in enumerate(EXAMPLES.items()):
-        with cols[i]: st.button(l, key=f"ex_{i}", use_container_width=True, on_click=_set, args=(q,), type="secondary")
+        with cols[i]: st.button(l, key=f"ex_{i}", width="stretch", on_click=_set, args=(q,), type="secondary")
 
     # ─── TERMINAL INPUT ───
     user_query = st.text_input("query", key="query_input", label_visibility="collapsed",
@@ -397,7 +404,7 @@ if page == "NEW ANALYSIS":
         badge_cls, badge_txt = DEPTH_BADGES.get(depth_mode, DEPTH_BADGES["regular"])
         H(f'<div class="depth-toggle-row"><span class="depth-badge {badge_cls}">{badge_txt}</span></div>')
 
-    run_clicked = st.button("INITIALIZE DEBATE  →", use_container_width=True, key="analyze_btn", type="primary")
+    run_clicked = st.button("INITIALIZE DEBATE  →", width="stretch", key="analyze_btn", type="primary")
     auto_run = st.session_state.pop("auto_run", False)
     should_run = (run_clicked or auto_run) and user_query
 
@@ -521,6 +528,8 @@ if page == "NEW ANALYSIS":
                 H(err_html(e))
                 auto_scroll(); st.stop()
             s2.markdown(step_html("done", f"Data loaded for <b>{ctx['team_name']}</b>"), unsafe_allow_html=True)
+            if ctx.get("data_quality", "ok") != "ok" and ctx.get("data_note"):
+                H(f'<div class="warn-card">[!!] {html.escape(ctx["data_note"])}</div>')
 
             team_name = ctx["team_name"]
             col_main, col_side = st.columns([7, 3])

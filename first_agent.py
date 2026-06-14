@@ -1313,6 +1313,23 @@ def _recent_team_stats(team_id: int, season_str: str) -> dict:
     return {"avg_pts": 105.0, "win_pct": 0.50, "season_label": "N/A"}
 
 
+def nba_data_quality(next_game: dict, game_log_data: list) -> tuple:
+    """Classify how real the available NBA data is. Pure + unit-tested.
+
+    Returns (quality, note):
+      - "no_game"   : no scheduled game in the lookahead — nothing real to predict.
+      - "no_recent" : a game exists but there are no recent box scores (stats defaulted).
+      - "ok"        : both present.
+    """
+    if not next_game:
+        return ("no_game", "No upcoming game found — likely off-season. "
+                           "This analysis is illustrative only, not a live prediction.")
+    if not game_log_data:
+        return ("no_recent", "No recent games on record — team stats are estimated, "
+                             "so confidence is limited.")
+    return ("ok", "")
+
+
 def prepare_nba_context(subject: str) -> dict:
     """Fetch all NBA data for a team. Returns context dict or error dict. No LLM calls."""
     print(f"\n🏀 Looking up NBA team: '{subject}' ...")
@@ -1324,14 +1341,17 @@ def prepare_nba_context(subject: str) -> dict:
     team_short = team.get("nickname", team_abbr).upper()
 
     time.sleep(0.5)
+    # Today's scoreboard is best-effort — a flaky endpoint shouldn't kill the
+    # whole analysis (we still have game logs, standings, next game).
+    board = None
+    todays_game_info, todays_game = "No game scheduled today.", {}
     try:
         board = scoreboardv2.ScoreboardV2(game_date=date.today().strftime("%Y-%m-%d"), league_id='00')
+        todays_game_info, todays_game = _extract_game_info(board, team_id)
+        if not todays_game:
+            todays_game_info = "No game scheduled today."
     except Exception as e:
-        return {"error": True, "summary": f"Could not fetch scoreboard: {e}"}
-
-    todays_game_info, todays_game = _extract_game_info(board, team_id)
-    if not todays_game:
-        todays_game_info = "No game scheduled today."
+        print(f"   ⚠️ Today's scoreboard unavailable: {e}")
     next_game_info, next_game = _find_next_nba_game(team_id)
     opponent_id = next_game.get("opponent_id")
     opponent_name = next_game.get("opponent_name", "Unknown opponent")
@@ -1411,6 +1431,7 @@ def prepare_nba_context(subject: str) -> dict:
     is_home = 1 if next_game.get("home") else 0
     team_stats = {"avg_pts": avg_pts, "win_pct": wpct, "home": is_home}
     win_prob = calculate_win_probability(team_stats, opponent_stats)
+    quality, data_note = nba_data_quality(next_game, game_log_data)
 
     return {
         "team_name": team_name, "team_abbr": team_abbr, "team_short": team_short,
@@ -1419,6 +1440,7 @@ def prepare_nba_context(subject: str) -> dict:
         "next_game": next_game_info, "next_game_meta": next_game,
         "standing": standing_str, "win_probability": win_prob,
         "catalysts": catalysts,
+        "data_quality": quality, "data_note": data_note,
     }
 
 
@@ -1484,15 +1506,25 @@ Rules:
 
     game_meta = ctx.get("next_game_meta", {})
     conf_str = f"{nba_confidence(win_prob)}%"   # grounded in the quant win prob
-    log_prediction(domain="sports", target=team_name, llm_verdict=final_verdict,
-                   confidence=conf_str,
-                   summary=parsed.get("summary"), quant_probability=win_prob,
-                   event_date=game_meta.get("game_date"),
-                   metadata={"next_game": game_meta, "catalysts": ctx.get("catalysts", {})})
+
+    # Don't log an un-gradeable call (off-season / no scheduled game) — it would
+    # only pollute the leaderboard the grader can never resolve.
+    illustrative = ctx.get("data_quality") == "no_game"
+    if illustrative:
+        print(f"   🚫 {team_name}: no live game — illustrative only, not logged.")
+    else:
+        log_prediction(domain="sports", target=team_name, llm_verdict=final_verdict,
+                       confidence=conf_str,
+                       summary=parsed.get("summary"), quant_probability=win_prob,
+                       event_date=game_meta.get("game_date"),
+                       metadata={"next_game": game_meta, "catalysts": ctx.get("catalysts", {})})
 
     return {
         "verdict": final_verdict,
         "confidence": conf_str,
+        "illustrative": illustrative,
+        "data_quality": ctx.get("data_quality", "ok"),
+        "data_note": ctx.get("data_note", ""),
         "summary": parsed.get("summary", "Analysis unavailable."),
         "raw_data": ctx["game_log_data"], "team_name": team_name,
         "todays_game": ctx["todays_game"], "next_game": ctx.get("next_game"),
