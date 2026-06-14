@@ -815,6 +815,69 @@ def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str =
     }
 
 
+# ─── GROUNDED CONFIDENCE (replaces the LLM's inflated self-report) ───
+# Ceiling is deliberately humble: Phase-1 grading showed the old LLM
+# confidence said ~83% while hitting ~38%, so even fully-aligned signals
+# top out at 72% here. Confidence rises with agreement AND signal strength.
+CONVICTION_CEILING = 72
+CONVICTION_FLOOR = 45
+
+
+def compute_conviction(signal: dict, technicals: dict = None,
+                       catalysts: dict = None, kronos: dict = None) -> dict:
+    """Grounded confidence from how strongly independent signals agree.
+
+    Reads four directional signals (quant score, projection, news sentiment,
+    analyst view) as -1/0/+1, then scales confidence by their agreement and
+    the quant score's distance from neutral. Returns a dict the UI can explain.
+    """
+    technicals = technicals or {}
+    catalysts = catalysts or {}
+    score = float(signal.get("signal_score", 50))
+
+    reads = {}
+    reads["quant"] = 1 if score > 53 else -1 if score < 47 else 0
+
+    proj_src = (kronos or {}).get("projections") or technicals.get("projections", {})
+    pm = _parse_projection(proj_src.get("one_month", "0%"))
+    reads["projection"] = 1 if pm > 0.5 else -1 if pm < -0.5 else 0
+
+    news = float(catalysts.get("sentiment", 0) or 0)
+    reads["news"] = 1 if news > 10 else -1 if news < -10 else 0
+
+    analyst = float(technicals.get("alpha_factors", {}).get("sentiment", 50))
+    reads["analyst"] = 1 if analyst > 55 else -1 if analyst < 45 else 0
+
+    nonzero = [v for v in reads.values() if v != 0]
+    if not nonzero:
+        return {"confidence": 50, "agreement": 0.0, "direction": 0,
+                "aligned": 0, "total": 0, "reads": reads}
+
+    pos = sum(1 for v in nonzero if v > 0)
+    neg = len(nonzero) - pos
+    direction = 1 if pos >= neg else -1
+    aligned = max(pos, neg)
+    agreement = aligned / len(nonzero)          # 0.5 .. 1.0
+    strength = abs(score - 50) / 50.0           # 0 .. 1
+
+    conf = 50 + (agreement - 0.5) / 0.5 * (0.4 + 0.6 * strength) * 22
+    conf = int(round(max(CONVICTION_FLOOR, min(CONVICTION_CEILING, conf))))
+    return {"confidence": conf, "agreement": round(agreement, 2),
+            "direction": direction, "aligned": aligned, "total": len(nonzero),
+            "reads": reads}
+
+
+def nba_confidence(win_prob: float) -> int:
+    """Confidence in the NBA call, derived from the grounded win probability.
+
+    win_prob is already a real probability; take the stronger side and shrink
+    toward 50 for humility (the win-prob model is a heuristic). Clamp [50, 80]."""
+    p = float(win_prob)
+    edge = max(p, 1 - p) - 0.5          # 0 .. 0.5
+    conf = 50 + edge * 2 * 50 * 0.7
+    return int(round(max(50, min(80, conf))))
+
+
 def compute_technicals(stock, info: dict) -> dict:
     """Calculate REAL technical indicators from yfinance data.
     Returns alpha_factors (0-100 ints) and projections (formatted % strings).
@@ -1056,6 +1119,8 @@ def run_stocks_judge(ctx: dict, original_query: str,
     ticker = ctx["ticker"]
     technicals = ctx.get("technicals", {})
     signal = ctx.get("signal", compute_stock_signal(technicals, ctx.get("catalysts", {}), ticker=ticker))
+    conviction = compute_conviction(signal, technicals, ctx.get("catalysts", {}), ctx.get("kronos"))
+    conf_str = f"{conviction['confidence']}%"
     bull_args = bull_args or []
     bear_args = bear_args or []
 
@@ -1094,21 +1159,21 @@ Live data for {ticker}:
 {catalyst_ctx}
 {macro_ctx}
 {debate_section}
+Calibrated model confidence (computed from signal agreement): {conf_str}. Keep your summary consistent with this conviction; do NOT state a different confidence number.
 Respond with ONLY a JSON object, no other text:
-{{"verdict": "HOLD {ticker}", "confidence": "62%", "summary": "Exactly 2 sentences. Thesis then key risk."}}
+{{"verdict": "HOLD {ticker}", "summary": "Exactly 2 sentences. Thesis then key risk."}}
 Rules:
 - verdict: 2-4 words ALL CAPS and it MUST END with the ticker {ticker}.
   Valid examples: "BUY {ticker}", "HOLD {ticker}", "SELL {ticker}", "STRONG BUY {ticker}", "AVOID {ticker}".
   Invalid: "BUY", "HOLD", "YES", "NO" — bare actions without the ticker are forbidden.
-- confidence: ends with %. Do not copy the example; calibrate it to the evidence and avoid using 85% unless conviction is unusually high.
 - summary: exactly 2 sentences, professional, data-driven. Reference the RSI/key metrics and any material catalyst risk.
-- No text outside JSON. Do NOT include projections or alpha_factors — those are computed externally."""
+- No text outside JSON. Do NOT include confidence, projections, or alpha_factors — those are computed externally."""
 
     raw = generate(prompt, max_tokens=250, temperature=0.2)
     try:
         parsed = _parse_llm_json(raw)
     except Exception:
-        parsed = {"verdict": f"REVIEW {ticker}", "confidence": "50%", "summary": raw[:300]}
+        parsed = {"verdict": f"REVIEW {ticker}", "summary": raw[:300]}
 
     # Enforce ticker suffix even if the LLM forgets it.
     v = str(parsed.get("verdict", "")).strip().upper()
@@ -1116,11 +1181,13 @@ Rules:
         v = f"{v} {ticker.upper()}"
     parsed["verdict"] = v or f"REVIEW {ticker.upper()}"
 
+    # Confidence is the grounded conviction, NOT the LLM's self-report.
     log_prediction(domain="stocks", target=ticker,
                    llm_verdict=parsed.get("verdict", "N/A"),
-                   confidence=parsed.get("confidence"),
+                   confidence=conf_str,
                    summary=parsed.get("summary"),
-                   metadata={"catalysts": ctx.get("catalysts", {})},
+                   metadata={"catalysts": ctx.get("catalysts", {}),
+                             "conviction": conviction},
                    horizon_days=5)
 
     # ── Merge: LLM judgment + deterministic quant data ──
@@ -1129,7 +1196,8 @@ Rules:
 
     return {
         "verdict": parsed.get("verdict", "N/A"),
-        "confidence": parsed.get("confidence", "N/A"),
+        "confidence": conf_str,
+        "conviction": conviction,
         "signal": signal,
         "summary": parsed.get("summary", "Analysis unavailable."),
         "raw_data": ctx["price_history"], "ticker": ticker, "name": ctx["name"],
@@ -1415,15 +1483,16 @@ Rules:
         alpha = {}
 
     game_meta = ctx.get("next_game_meta", {})
+    conf_str = f"{nba_confidence(win_prob)}%"   # grounded in the quant win prob
     log_prediction(domain="sports", target=team_name, llm_verdict=final_verdict,
-                   confidence=parsed.get("confidence", win_pct_str),
+                   confidence=conf_str,
                    summary=parsed.get("summary"), quant_probability=win_prob,
                    event_date=game_meta.get("game_date"),
                    metadata={"next_game": game_meta, "catalysts": ctx.get("catalysts", {})})
 
     return {
         "verdict": final_verdict,
-        "confidence": parsed.get("confidence", win_pct_str),
+        "confidence": conf_str,
         "summary": parsed.get("summary", "Analysis unavailable."),
         "raw_data": ctx["game_log_data"], "team_name": team_name,
         "todays_game": ctx["todays_game"], "next_game": ctx.get("next_game"),

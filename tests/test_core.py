@@ -201,3 +201,35 @@ def test_external_adjustment_capped():
     extreme = fa.compute_stock_signal(_tech(), {"sentiment": 100}, ticker="X",
                                       regime={"regime_score": 0})
     assert abs(extreme["components"]["external_adj"]) <= 12.0
+
+
+# ─── grounded conviction / confidence ───
+def test_conviction_aligned_vs_conflicting():
+    tech = {"alpha_factors": {"sentiment": 90}, "projections": {"one_month": "+8%"}}
+    aligned = fa.compute_conviction({"signal_score": 80}, tech, {"sentiment": 80})
+    # all four reads bullish, strong score → high conviction
+    assert aligned["aligned"] == aligned["total"] == 4
+    assert aligned["confidence"] >= 65
+
+    conflict_tech = {"alpha_factors": {"sentiment": 90}, "projections": {"one_month": "-8%"}}
+    conflict = fa.compute_conviction({"signal_score": 52}, conflict_tech, {"sentiment": -80})
+    assert conflict["confidence"] <= 60  # split signals stay humble
+
+def test_conviction_bounds_and_neutral():
+    neutral = fa.compute_conviction({"signal_score": 50},
+                                    {"alpha_factors": {"sentiment": 50}, "projections": {"one_month": "0%"}},
+                                    {"sentiment": 0})
+    assert neutral["confidence"] == 50 and neutral["total"] == 0
+    # confidence never escapes the humble band
+    for s in (0, 25, 50, 75, 100):
+        c = fa.compute_conviction({"signal_score": s},
+                                  {"alpha_factors": {"sentiment": s}, "projections": {"one_month": f"{s-50}%"}},
+                                  {"sentiment": s - 50})
+        assert 45 <= c["confidence"] <= 72
+
+def test_nba_confidence():
+    assert fa.nba_confidence(0.5) == 50
+    assert fa.nba_confidence(0.95) == fa.nba_confidence(0.05)  # symmetric in edge
+    assert 60 <= fa.nba_confidence(0.23) <= 75
+    assert fa.nba_confidence(0.99) <= 80  # clamped
+    assert fa.nba_confidence(0.8) > fa.nba_confidence(0.65)  # monotonic

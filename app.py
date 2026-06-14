@@ -174,6 +174,13 @@ def render_stocks_sidebar(ctx, result):
     H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
       f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
       f'{html.escape(result.get("confidence","N/A"))}</span></div>')
+    # ── Signal agreement behind the (grounded) confidence ──
+    conv = result.get("conviction", {})
+    if conv.get("total"):
+        dword = "bullish" if conv.get("direction", 0) > 0 else "bearish" if conv.get("direction", 0) < 0 else "mixed"
+        acolor = "#22c55e" if conv["agreement"] >= 0.75 else "#f59e0b" if conv["agreement"] >= 0.5 else "#a1a1aa"
+        H(f'<div class="proj-row"><span class="proj-label">Signal Agreement</span>'
+          f'<span style="color:{acolor};font-weight:600">{conv["aligned"]}/{conv["total"]} {dword}</span></div>')
     # ── MARKET CONTEXT: macro regime + directional news sentiment ──
     regime = ctx.get("regime", {})
     if regime.get("available"):
@@ -252,6 +259,8 @@ def render_nba_sidebar(ctx, result):
     H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
     H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
     H(f'<div class="target-subject">Target Subject: {html.escape(ctx["team_name"])}</div>')
+    H(f'<div class="proj-row"><span class="proj-label">Model Confidence</span>'
+      f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("confidence","N/A"))}</span></div>')
     todays = ctx.get("todays_game","")
     next_game = ctx.get("next_game","")
     standing = ctx.get("standing","")
