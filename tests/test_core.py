@@ -128,6 +128,38 @@ def test_predicted_team_win():
     assert grader.predicted_team_win("maybe later") is None
 
 
+# ─── calibration ───
+def test_parse_confidence():
+    assert grader.parse_confidence("62%") == 0.62
+    assert grader.parse_confidence("85") == 0.85
+    assert grader.parse_confidence("0.7") == 0.7
+    assert grader.parse_confidence(None) is None
+    assert grader.parse_confidence("n/a") is None
+
+def test_brier_score():
+    assert grader.brier_score([]) is None
+    perfect = [{"confidence": "100%", "actual_result": True},
+               {"confidence": "100%", "actual_result": False}]
+    # one perfect (0), one confidently wrong (1) → mean 0.5
+    assert grader.brier_score(perfect) == 0.5
+    allgood = [{"confidence": "100%", "actual_result": True}] * 3
+    assert grader.brier_score(allgood) == 0.0
+    coin = [{"confidence": "50%", "actual_result": True},
+            {"confidence": "50%", "actual_result": False}]
+    assert grader.brier_score(coin) == 0.25
+
+def test_reliability_buckets():
+    rows = [{"confidence": "62%", "actual_result": True},
+            {"confidence": "68%", "actual_result": False},
+            {"confidence": "95%", "actual_result": True}]
+    buckets = grader.reliability_buckets(rows)
+    by_label = {b["label"]: b for b in buckets}
+    assert by_label["60–70%"]["n"] == 2
+    assert by_label["60–70%"]["hit_rate"] == 50.0
+    assert by_label["90–100%"]["n"] == 1
+    assert by_label["90–100%"]["hit_rate"] == 100.0
+
+
 # ─── directional news sentiment ───
 def test_keyword_sentiment_direction():
     pos = fa._keyword_sentiment([{"title": "Company beats earnings, stock surges to record"}])

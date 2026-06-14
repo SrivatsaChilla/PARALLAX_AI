@@ -95,12 +95,15 @@ create table predictions (
 );
 ```
 
-Two columns are nice to have but not required:
+A few columns are nice to have but not required:
 
 ```sql
 alter table predictions add column if not exists event_date date;
 alter table predictions add column if not exists metadata jsonb;
+alter table predictions add column if not exists horizon_days int;
 ```
+
+`horizon_days` records the window a stock call is judged over (defaults to 5 trading days). Logging and grading both work without it — the grader just assumes 5.
 
 After predictions accumulate, run `python grader.py` to score the ones whose outcomes are now known. The leaderboard page reads from this table.
 

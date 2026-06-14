@@ -406,7 +406,8 @@ def fetch_market_regime() -> dict:
 def log_prediction(domain: str, target: str, llm_verdict: str,
                    confidence: str = None, summary: str = None,
                    quant_probability: float = None,
-                   event_date: str = None, metadata: dict = None) -> None:
+                   event_date: str = None, metadata: dict = None,
+                   horizon_days: int = None) -> None:
     """Push a prediction row to Supabase. Fails silently if not configured.
 
     Newer deployments can add event_date/metadata columns. Older tables still
@@ -440,11 +441,13 @@ def log_prediction(domain: str, target: str, llm_verdict: str,
         row["event_date"] = event_date
     if metadata:
         row["metadata"] = metadata
+    if horizon_days is not None:
+        row["horizon_days"] = horizon_days
     try:
         supabase_client.table("predictions").insert(row).execute()
         print(f"   📝 Prediction logged to Supabase ({domain}/{target})")
     except Exception as e:
-        if event_date or metadata:
+        if event_date or metadata or horizon_days is not None:
             try:
                 minimal = {k: row[k] for k in (
                     "domain", "target", "llm_verdict", "confidence",
@@ -1117,7 +1120,8 @@ Rules:
                    llm_verdict=parsed.get("verdict", "N/A"),
                    confidence=parsed.get("confidence"),
                    summary=parsed.get("summary"),
-                   metadata={"catalysts": ctx.get("catalysts", {})})
+                   metadata={"catalysts": ctx.get("catalysts", {})},
+                   horizon_days=5)
 
     # ── Merge: LLM judgment + deterministic quant data ──
     alpha = technicals.get("alpha_factors", {"valuation": 50, "momentum": 50, "sentiment": 50})

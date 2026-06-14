@@ -601,6 +601,7 @@ elif page == "LEADERBOARD":
     if not graded_rows:
         H(f'<div class="lb-empty"><div class="lb-empty-title">No Graded Predictions</div><div class="lb-empty-body">Run <code>python grader.py</code>. {pending} pending.</div></div>')
     else:
+        from grader import brier_score, reliability_buckets  # safe: Supabase is configured here
         total=len(graded_rows); wins=sum(1 for r in graded_rows if r["actual_result"] is True); losses=total-wins
         acc=(wins/total*100) if total>0 else 0
         H(f'<div class="lb-acc-card"><div class="lb-acc-label">Agent Accuracy</div><div class="lb-acc-value">{acc:.1f}%</div><div class="lb-acc-sub">{wins}/{total} correct</div></div>')
@@ -608,6 +609,37 @@ elif page == "LEADERBOARD":
         with c1: H(f'<div class="lb-stat-card"><div class="lb-stat-num">{total}</div><div class="lb-stat-label">Graded</div></div>')
         with c2: H(f'<div class="lb-stat-card"><div class="lb-stat-num wins">{wins}</div><div class="lb-stat-label">Hits</div></div>')
         with c3: H(f'<div class="lb-stat-card"><div class="lb-stat-num losses">{losses}</div><div class="lb-stat-label">Misses</div></div>')
+
+        # ── Per-domain accuracy + Brier score ──
+        def _acc(rs):
+            n=len(rs); w=sum(1 for r in rs if r["actual_result"] is True)
+            return (w/n*100, n) if n else (None, 0)
+        stk_acc, stk_n = _acc([r for r in graded_rows if r["domain"]=="stocks"])
+        nba_acc, nba_n = _acc([r for r in graded_rows if r["domain"]=="sports"])
+        brier = brier_score(graded_rows)
+        H('<div class="lb-section-title">Breakdown</div>')
+        if stk_n:
+            H(f'<div class="proj-row"><span class="proj-label">[STK] Stocks</span>'
+              f'<span style="color:#a1a1aa;font-weight:600">{stk_acc:.0f}% · {stk_n} graded</span></div>')
+        if nba_n:
+            H(f'<div class="proj-row"><span class="proj-label">[NBA] Basketball</span>'
+              f'<span style="color:#a1a1aa;font-weight:600">{nba_acc:.0f}% · {nba_n} graded</span></div>')
+        if brier is not None:
+            bcolor = "#22c55e" if brier < 0.2 else "#f59e0b" if brier < 0.25 else "#ef4444"
+            H(f'<div class="proj-row"><span class="proj-label">Brier Score '
+              f'<span style="font-size:0.6rem;color:#52525b">(lower better · 0.25 = no skill)</span></span>'
+              f'<span style="color:{bcolor};font-weight:700">{brier:.3f}</span></div>')
+
+        # ── Calibration: does stated confidence match reality? ──
+        buckets = reliability_buckets(graded_rows)
+        if total >= 10 and buckets:
+            H('<div class="side-section-title">CALIBRATION <span style="font-size:0.55rem;color:#52525b">(stated confidence vs actual hit-rate)</span></div>')
+            for b in buckets:
+                render_alpha_bar(f'Says {b["avg_conf"]:.0f}% ({b["label"]}, n={b["n"]})', int(round(b["hit_rate"])))
+        else:
+            H('<div class="proj-row"><span class="proj-label" style="font-size:0.72rem">'
+              'Calibration unlocks at 10+ graded predictions.</span></div>')
+
         H('<div class="lb-section-title">Recent Predictions</div>')
         th='<table class="lb-table"><thead><tr><th>Date</th><th>Domain</th><th>Target</th><th>Verdict</th><th>Result</th></tr></thead><tbody>'
         for r in graded_rows[:10]:

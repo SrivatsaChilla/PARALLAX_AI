@@ -67,6 +67,64 @@ def predicted_team_win(verdict: str) -> Optional[bool]:
     return None
 
 
+# ─── CALIBRATION (how well confidence matches reality) ───
+def parse_confidence(value) -> Optional[float]:
+    """Parse a stated confidence ('62%', '0.62', 85) into a 0..1 probability, or None."""
+    if value is None:
+        return None
+    try:
+        f = float(str(value).replace("%", "").strip())
+    except (ValueError, TypeError):
+        return None
+    if f > 1.0:
+        f /= 100.0
+    return max(0.0, min(1.0, f))
+
+
+def brier_score(rows: list) -> Optional[float]:
+    """Mean (prob - outcome)^2 over graded rows with a parseable confidence.
+
+    0 = perfect, 0.25 = no skill (always 50/50), 1 = confidently wrong.
+    Returns None if no usable rows.
+    """
+    pts = []
+    for r in rows:
+        p = parse_confidence(r.get("confidence"))
+        outcome = r.get("actual_result")
+        if p is None or outcome is None:
+            continue
+        pts.append((p - (1.0 if outcome else 0.0)) ** 2)
+    return round(sum(pts) / len(pts), 4) if pts else None
+
+
+def reliability_buckets(rows: list) -> list:
+    """Bin graded rows by stated confidence and report actual hit-rate per bin.
+
+    Returns dicts {label, low, high, n, avg_conf, hit_rate} for non-empty bins,
+    so a calibrated model has hit_rate ≈ avg_conf in each.
+    """
+    edges = [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
+    out = []
+    for low, high in edges:
+        confs, hits = [], []
+        for r in rows:
+            p = parse_confidence(r.get("confidence"))
+            outcome = r.get("actual_result")
+            if p is None or outcome is None:
+                continue
+            if low <= p < high:
+                confs.append(p)
+                hits.append(1.0 if outcome else 0.0)
+        if confs:
+            out.append({
+                "label": f"{int(low*100)}–{int(min(high,1.0)*100)}%",
+                "low": low, "high": high, "n": len(confs),
+                "avg_conf": round(sum(confs) / len(confs) * 100, 1),
+                "hit_rate": round(sum(hits) / len(hits) * 100, 1),
+            })
+    return out
+
+
 def _parse_dateish(value: str) -> Optional[date]:
     if not value:
         return None
@@ -99,47 +157,52 @@ def _resolve_nba_team(name: str) -> Optional[dict]:
 # ─── STOCKS GRADING ───
 def grade_stocks(row: dict) -> Optional[bool]:
     """
-    Grade a stocks prediction by comparing next-trading-day close
-    to prediction-day close.
+    Grade a stocks prediction over its horizon: compare the close ~N trading
+    days after the prediction to the prediction-day close (N = horizon_days,
+    default 5). Waits (returns None) until that many trading days have elapsed.
 
     Returns True (AI correct), False (AI wrong), or None (can't grade yet).
     """
     ticker = row["target"]
+    horizon = int(row.get("horizon_days") or 5)
     created = datetime.fromisoformat(row["created_at"].replace("Z", "+00:00"))
     pred_date = created.date()
 
     try:
         stock = yf.Ticker(ticker)
-        # Fetch a window around the prediction date
-        start = pred_date - timedelta(days=1)
-        end = pred_date + timedelta(days=7)  # enough room for weekends
+        # Wide calendar window to cover weekends/holidays within the horizon.
+        start = pred_date - timedelta(days=3)
+        end = pred_date + timedelta(days=horizon + 12)
         hist = stock.history(start=start.isoformat(), end=end.isoformat())
 
         if hist.empty or len(hist) < 2:
             print(f"   ⏳ Not enough price data yet for {ticker}")
             return None
 
-        # Find the close on (or just before) prediction date, and the next day
         hist.index = hist.index.tz_localize(None)  # strip tz for comparison
         on_or_before = hist.loc[hist.index.date <= pred_date]
         after = hist.loc[hist.index.date > pred_date]
 
-        if on_or_before.empty or after.empty:
-            print(f"   ⏳ Waiting for next trading day data for {ticker}")
+        if on_or_before.empty:
+            print(f"   ⏳ No baseline close yet for {ticker}")
+            return None
+        if len(after) < horizon:
+            print(f"   ⏳ Waiting for {horizon}-day horizon on {ticker} "
+                  f"({len(after)}/{horizon} trading days elapsed)")
             return None
 
         pred_close = float(on_or_before.iloc[-1]["Close"])
-        next_close = float(after.iloc[0]["Close"])
-        change_pct = (next_close - pred_close) / pred_close
+        graded_close = float(after.iloc[horizon - 1]["Close"])
+        change_pct = (graded_close - pred_close) / pred_close
 
         verdict = row["llm_verdict"].upper().strip()
-        correct = grade_stock_verdict(verdict, pred_close, next_close)
+        correct = grade_stock_verdict(verdict, pred_close, graded_close)
         if correct is None:
             print(f"   ⚠️ Unknown verdict '{verdict}' for {ticker} — skipping")
             return None
 
         arrow = "📈" if change_pct >= 0 else "📉"
-        print(f"   {arrow} {ticker}: {pred_close:.2f} → {next_close:.2f} "
+        print(f"   {arrow} {ticker} [{horizon}d]: {pred_close:.2f} → {graded_close:.2f} "
               f"({change_pct:+.2%}) | Verdict: {verdict} → "
               f"{'✅ CORRECT' if correct else '❌ WRONG'}")
         return correct
