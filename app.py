@@ -317,16 +317,14 @@ if "mode" not in st.session_state:
 if "depth_mode" not in st.session_state:
     st.session_state.depth_mode = "regular"
 
-# ─── SIDEBAR ───
-with st.sidebar:
-    st.markdown("### PARALLAX")
-    page = st.radio("nav", ["NEW ANALYSIS", "LEADERBOARD"], label_visibility="collapsed")
-    st.markdown("---")
-    if page == "NEW ANALYSIS":
-        st.markdown("### QUERY LOG")
+def _load_hist(entry):
+    st.session_state.last_analysis = entry
+
+def render_query_log(slot):
+    """Fill the QUERY LOG placeholder. Called at the END of the run so a brand-new
+    analysis appears immediately, not one rerun late (the sidebar draws first)."""
+    with slot.container():
         if st.session_state.history:
-            def _load_hist(entry):
-                st.session_state.last_analysis = entry
             for i, e in enumerate(reversed(st.session_state.history[-10:])):
                 tag = "STK" if e["domain"] == "stocks" else "NBA"
                 st.button(f"[{tag}] {e['subject']} — {e['query'][:32]}",
@@ -334,6 +332,16 @@ with st.sidebar:
                           on_click=_load_hist, args=(e,), type="secondary")
         else:
             st.markdown("_no queries logged_")
+
+# ─── SIDEBAR ───
+query_log_slot = None
+with st.sidebar:
+    st.markdown("### PARALLAX")
+    page = st.radio("nav", ["NEW ANALYSIS", "LEADERBOARD"], label_visibility="collapsed")
+    st.markdown("---")
+    if page == "NEW ANALYSIS":
+        st.markdown("### QUERY LOG")
+        query_log_slot = st.empty()
     st.markdown("---\n### RUNTIME\nGroq · Gemini · yFinance · nba_api · Supabase")
 
 # ════════════════════════════════════════
@@ -600,6 +608,10 @@ if page == "NEW ANALYSIS":
             H('<div class="warn-card">[!!] Empty query — pick an example above or type your own.</div>')
         if st.session_state.get("last_analysis"):
             render_saved_analysis(st.session_state.last_analysis)
+
+    # Deferred so a just-run analysis shows in the log on the same rerun.
+    if query_log_slot is not None:
+        render_query_log(query_log_slot)
 
 # ════════════════════════════════════════
 #  LEADERBOARD
