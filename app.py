@@ -173,12 +173,13 @@ def render_stocks_sidebar(ctx, result):
     signal = result.get("signal", {})
     score_val = int(signal.get("signal_score", 50))
     H('<div class="gauge-section">'); render_gauge(score_val, "QUANT SCORE"); H('</div>')
-    _v = signal.get("model_verdict", result["verdict"])
+    # Single source of truth for the verdict: the Judge's final ruling (also what
+    # gets logged + graded). The QUANT SCORE gauge above is the raw 0-100 input.
+    _v = result.get("verdict") or signal.get("model_verdict", "N/A")
     H(f'<div class="verdict-badge {verdict_class(_v)}">{html.escape(_v)}</div>')
     H(f'<div class="target-subject">Target Subject: {html.escape(ctx["name"])} ({html.escape(ctx["ticker"])})</div>')
-    H(f'<div class="proj-row"><span class="proj-label">Judge Verdict</span>'
-      f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("verdict","N/A"))} · '
-      f'{html.escape(result.get("confidence","N/A"))}</span></div>')
+    H(f'<div class="proj-row"><span class="proj-label">Confidence</span>'
+      f'<span style="color:#a1a1aa;font-weight:600">{html.escape(result.get("confidence","N/A"))}</span></div>')
     # ── Signal agreement behind the (grounded) confidence ──
     conv = result.get("conviction", {})
     if conv.get("total"):
