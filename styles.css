@@ -221,6 +221,65 @@ div[role="radiogroup"] label:not(:has(input:checked)):hover {
     transform: translateY(-1px) !important;
 }
 div[role="radiogroup"] label:active { transform: translateY(0) scale(0.97) !important; }
+
+/* ─── SLIDING SEGMENTED CONTROL (horizontal pill toggles) ─── */
+/* A single gradient "thumb" glides between options instead of each pill
+   cross-fading. Scoped by aria-label so the vertical sidebar nav is untouched. */
+div[role="radiogroup"][aria-label="mode_toggle"],
+div[role="radiogroup"][aria-label="analysis_depth"] {
+    position: relative !important;
+    padding: 4px !important;
+    box-sizing: border-box !important;
+}
+div[role="radiogroup"][aria-label="mode_toggle"] { width: 260px !important; }
+div[role="radiogroup"][aria-label="analysis_depth"] { width: 100% !important; max-width: 440px !important; }
+div[role="radiogroup"][aria-label="mode_toggle"] > label,
+div[role="radiogroup"][aria-label="analysis_depth"] > label {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    justify-content: center !important;
+    text-align: center !important;
+    position: relative;
+    z-index: 1;
+    background: transparent !important;
+    box-shadow: none !important;
+    transition: color 0.3s ease !important;
+}
+/* the moving thumb */
+div[role="radiogroup"][aria-label="mode_toggle"]::before,
+div[role="radiogroup"][aria-label="analysis_depth"]::before {
+    content: "";
+    position: absolute;
+    top: 4px; bottom: 4px; left: 4px;
+    border-radius: 9999px;
+    background: linear-gradient(135deg, #38bdf8, #0ea5e9);
+    box-shadow: 0 0 18px -4px rgba(56,189,248,0.6), inset 0 1px 0 rgba(255,255,255,0.3);
+    transition: transform 0.4s cubic-bezier(0.5, 0, 0.15, 1);
+    z-index: 0;
+    pointer-events: none;
+}
+div[role="radiogroup"][aria-label="mode_toggle"]::before { width: calc((100% - 8px) / 2); }
+/* depth toggle has 3 segments in Equities, but only 2 in Sports (no Kronos) */
+div[role="radiogroup"][aria-label="analysis_depth"]:has(> label:nth-of-type(3))::before { width: calc((100% - 8px) / 3); }
+div[role="radiogroup"][aria-label="analysis_depth"]:not(:has(> label:nth-of-type(3)))::before { width: calc((100% - 8px) / 2); }
+/* slide the thumb to the checked segment */
+div[role="radiogroup"][aria-label="mode_toggle"]:has(> label:nth-of-type(2) input:checked)::before { transform: translateX(100%); }
+div[role="radiogroup"][aria-label="analysis_depth"]:has(> label:nth-of-type(2) input:checked)::before { transform: translateX(100%); }
+div[role="radiogroup"][aria-label="analysis_depth"]:has(> label:nth-of-type(3) input:checked)::before { transform: translateX(200%); }
+/* checked pill: no per-pill bg (the thumb shows through); just dark text */
+div[role="radiogroup"][aria-label="mode_toggle"] label:has(input:checked),
+div[role="radiogroup"][aria-label="analysis_depth"] label:has(input:checked) {
+    background: transparent !important;
+    box-shadow: none !important;
+    color: #001018 !important;
+}
+/* don't lift/scale these on hover — it fights the slide */
+div[role="radiogroup"][aria-label="mode_toggle"] label:hover,
+div[role="radiogroup"][aria-label="analysis_depth"] label:hover {
+    transform: none !important;
+    background: transparent !important;
+}
+
 /* Hide the radio circle indicators */
 div[role="radiogroup"] label div[data-testid="stMarkdownContainer"] { pointer-events: none; }
 div[role="radiogroup"] input[type="radio"] { display: none !important; }
