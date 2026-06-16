@@ -424,14 +424,14 @@ if page == "NEW ANALYSIS":
         time.sleep(0.3)
         route = route_query(user_query)
         domain, subject = route["domain"], route["subject"]
-        s1.markdown(step_html("done", f"Classified as <b>{domain.upper()}</b> — subject: <b>{subject}</b>"), unsafe_allow_html=True)
+        s1.markdown(step_html("done", f"Classified as <b>{html.escape(domain.upper())}</b> — subject: <b>{html.escape(str(subject))}</b>"), unsafe_allow_html=True)
 
         # ════════ STOCKS ════════
         if domain == "stocks":
             s2 = st.empty()
             s2.markdown(step_html("run", "Resolving ticker…"), unsafe_allow_html=True)
             ticker = cached_ticker(subject)
-            s2.markdown(step_html("done", f"Ticker: <b>{ticker}</b>"), unsafe_allow_html=True)
+            s2.markdown(step_html("done", f"Ticker: <b>{html.escape(str(ticker))}</b>"), unsafe_allow_html=True)
 
             s3 = st.empty()
             use_kronos = st.session_state.depth_mode == "kronos"
@@ -536,7 +536,7 @@ if page == "NEW ANALYSIS":
                 s2.markdown(step_html("done", "Failed"), unsafe_allow_html=True)
                 H(err_html(e))
                 auto_scroll(); st.stop()
-            s2.markdown(step_html("done", f"Data loaded for <b>{ctx['team_name']}</b>"), unsafe_allow_html=True)
+            s2.markdown(step_html("done", f"Data loaded for <b>{html.escape(str(ctx['team_name']))}</b>"), unsafe_allow_html=True)
             if ctx.get("data_quality", "ok") != "ok" and ctx.get("data_note"):
                 H(f'<div class="warn-card">[!!] {html.escape(ctx["data_note"])}</div>')
 
@@ -675,10 +675,12 @@ elif page == "LEADERBOARD":
         th='<table class="lb-table"><thead><tr><th>Date</th><th>Domain</th><th>Target</th><th>Verdict</th><th>Result</th></tr></thead><tbody>'
         for r in graded_rows[:10]:
             try: ds=datetime.fromisoformat(r["created_at"]).strftime("%b %d")
-            except: ds=r["created_at"][:10]
+            except Exception: ds=str(r.get("created_at",""))[:10]
             w=r["actual_result"] is True; bc="win" if w else "loss"; bt="▲ HIT" if w else "▼ MISS"
             tg="STK" if r["domain"]=="stocks" else "NBA"
-            th+=f'<tr><td>{ds}</td><td>[{tg}]</td><td><b>{r["target"]}</b></td><td>{r["llm_verdict"]}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
+            target=html.escape(str(r.get("target","")))
+            verdict=html.escape(str(r.get("llm_verdict","")))
+            th+=f'<tr><td>{html.escape(ds)}</td><td>[{tg}]</td><td><b>{target}</b></td><td>{verdict}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
         th+="</tbody></table>"; H(th)
 
 H('<div class="app-ft">PARALLAX V4.0 • INDEPENDENT AI ANALYSTS • SUPABASE BACKEND</div>')

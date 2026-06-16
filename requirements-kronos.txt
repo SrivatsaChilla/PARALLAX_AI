@@ -2,8 +2,8 @@
 # Heavy (PyTorch, ~2-3 GB). The app runs fine without these — the Kronos
 # toggle simply falls back to the standard quant projections.
 #     pip install -r requirements-kronos.txt
-torch>=2.0.0
+torch==2.12.0
 einops==0.8.1
 safetensors==0.6.2
-huggingface_hub
-tqdm
+huggingface_hub==0.33.0
+tqdm==4.67.1

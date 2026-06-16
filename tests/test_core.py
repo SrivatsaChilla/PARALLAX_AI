@@ -242,3 +242,33 @@ def test_nba_confidence():
     assert 60 <= fa.nba_confidence(0.23) <= 75
     assert fa.nba_confidence(0.99) <= 80  # clamped
     assert fa.nba_confidence(0.8) > fa.nba_confidence(0.65)  # monotonic
+
+
+# ─── robustness: bounded cache + judge survives LLM outage ───
+def test_response_cache_is_bounded():
+    fa._response_cache.clear()
+    for i in range(fa._RESPONSE_CACHE_MAX + 50):
+        fa._cache_put(f"k{i}", "v")
+    assert len(fa._response_cache) <= fa._RESPONSE_CACHE_MAX
+    # newest keys survive, oldest evicted (FIFO)
+    assert fa._cache_get("k0") is None
+    assert fa._cache_get(f"k{fa._RESPONSE_CACHE_MAX + 49}") == "v"
+
+
+def test_stocks_judge_survives_llm_outage(monkeypatch):
+    def _boom(*a, **k):
+        raise RuntimeError("all providers down")
+    monkeypatch.setattr(fa, "generate", _boom)
+    monkeypatch.setattr(fa, "log_prediction", lambda *a, **k: None)
+    tech = {"alpha_factors": {"momentum": 60, "valuation": 40, "sentiment": 70},
+            "projections": {"one_day": "0%", "one_week": "+1%", "one_month": "+3%", "one_year": "+10%"},
+            "annualized_vol": 25, "rsi_14": 55}
+    signal = fa.compute_stock_signal(tech, {"sentiment": 10, "risk_score": 20}, ticker="NVDA")
+    ctx = {"ticker": "NVDA", "name": "NVIDIA", "data_summary": "x", "vol_summary": "",
+           "price_history": [{"Date": "2026-01-01", "Close": 100, "Volume": 1}],
+           "technicals": tech, "catalysts": {"sentiment": 10, "risk_score": 20}, "signal": signal}
+    res = fa.run_stocks_judge(ctx, "Analyze NVDA")
+    # verdict == the grounded signal verdict; summary is a non-empty fallback (no crash)
+    assert res["verdict"] == signal["model_verdict"]
+    assert res["summary"]
+    assert res["confidence"].endswith("%")

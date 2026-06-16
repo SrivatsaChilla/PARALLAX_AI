@@ -83,18 +83,21 @@ def _run_predict(hist_df: pd.DataFrame, pred_len: int):
     )
 
     predictor = _get_predictor(force_cpu=_FORCE_CPU)
-    return predictor.predict(
-        df=x_df,
-        x_timestamp=x_timestamp,
-        y_timestamp=y_timestamp,
-        pred_len=pred_len,
-        T=1.0,
-        top_p=0.9,
-        # Kronos samples stochastically; averaging 3 paths keeps repeat
-        # forecasts for the same ticker stable instead of jumping around.
-        sample_count=3,
-        verbose=False,
-    )
+    # Serialize inference — the predictor is a shared singleton and torch
+    # models aren't safe for concurrent forward passes across sessions.
+    with _LOCK:
+        return predictor.predict(
+            df=x_df,
+            x_timestamp=x_timestamp,
+            y_timestamp=y_timestamp,
+            pred_len=pred_len,
+            T=1.0,
+            top_p=0.9,
+            # Kronos samples stochastically; averaging 3 paths keeps repeat
+            # forecasts for the same ticker stable instead of jumping around.
+            sample_count=3,
+            verbose=False,
+        )
 
 
 def kronos_forecast(hist_df: pd.DataFrame, pred_len: int = PRED_LEN) -> dict:
