@@ -112,12 +112,26 @@ To grade automatically, there's a GitHub Action at `.github/workflows/grader.yml
 ## The files
 
 - `app.py` — the Streamlit UI
-- `first_agent.py` — data fetching, the quant math, the Bull/Bear/Judge prompts, Supabase logging
-- `kronos_engine.py` — wrapper that runs the Kronos forecast (only used in Kronos mode)
-- `kronos_model/` — the Kronos model code, vendored from the original repo (MIT)
+- `config.py` — shared bootstrap (env + safe print)
+- `llm.py` — LLM clients, `generate()`, the Bull/Bear/Judge debate agents
+- `news.py` — news/catalysts, directional sentiment, market regime
+- `quant.py` — the quant math: signal score + conviction
+- `stocks.py` — stock pipeline (technicals, context, equities judge)
+- `nba.py` — NBA pipeline (win probability, team data, sports judge)
+- `routing.py` — query routing + ticker resolution
+- `db.py` — Supabase client + prediction logging
+- `first_agent.py` — thin compatibility shim re-exporting the above
+- `kronos_engine.py` / `kronos_model/` — the Kronos forecast wrapper + vendored model (MIT)
 - `grader.py` — backfills `actual_result` for past predictions
+- `backtest.py` — replays the price signal on historical data to measure edge
 - `styles.css` — the look and feel
-- `requirements.txt` — Python dependencies
+- `requirements.txt` — Python dependencies (`requirements-kronos.txt` for Kronos)
+
+## What the backtest found
+
+`backtest.py` replays the price-driven signal on historical dates and grades it against the actual forward price. The honest result: **across 5/21/63-day horizons, on both mega-caps and volatile/declining names, no price-only signal (the quant score, trend-following, or mean-reversion) beats simply buying and holding.** Directional timing of liquid stocks is close to a coin flip, and the market's drift makes "always buy" a hard baseline.
+
+So treat PARALLAX as a **research and decision-support tool** — it gathers real data, argues both sides, and gives a transparent, calibrated verdict — not as an alpha-generating predictor. The price math has no demonstrated edge; whether the news/fundamental layer adds anything is still being measured by the live leaderboard (it can't be backtested — historical headlines aren't reconstructable).
 
 ## A note on what it is and isn't
 
