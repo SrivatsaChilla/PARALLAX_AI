@@ -292,6 +292,112 @@ def render_nba_sidebar(ctx, result):
             H(f'<div class="proj-row"><span class="proj-label">{source}</span>'
               f'<span style="color:#a1a1aa;font-size:0.72rem;text-align:right">{title}</span></div>')
 
+def _share_filename(a):
+    base = "".join(c for c in str(a.get("subject", "analysis")) if c.isalnum() or c in " -_").strip().replace(" ", "_")
+    return f"parallax_{base or 'analysis'}"
+
+def build_share_text(a):
+    """Plain-text/markdown summary of an analysis — the most universally shareable form."""
+    r, ctx = a["result"], a["ctx"]
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    out = [f"PARALLAX — {r.get('verdict', 'N/A')}"]
+    if a["domain"] == "stocks":
+        out.append(f"{ctx.get('name', a['subject'])} ({ctx.get('ticker', '')})")
+        sig = r.get("signal", {})
+        out.append(f"Confidence {r.get('confidence', '?')} · Quant score {sig.get('signal_score', '?')}/100")
+        proj = r.get("projections", {})
+        if any(v != "N/A" for v in proj.values()):
+            out.append(f"Outlook: 1W {proj.get('one_week', '?')} · 1M {proj.get('one_month', '?')} · 1Y {proj.get('one_year', '?')}")
+        conv = r.get("conviction", {})
+        if conv.get("total"):
+            d = "bullish" if conv["direction"] > 0 else "bearish" if conv["direction"] < 0 else "mixed"
+            out.append(f"Signals: {conv['aligned']}/{conv['total']} {d}")
+        reg = ctx.get("regime", {})
+        if reg.get("available"):
+            out.append(f"Market regime: {reg.get('label')}")
+    else:
+        out.append(f"{ctx.get('team_name', a['subject'])}")
+        out.append(f"Win probability {int(r.get('win_probability', 0) * 100)}% · Confidence {r.get('confidence', '?')}")
+        if r.get("illustrative"):
+            out.append("(illustrative — no live game scheduled)")
+        ng = r.get("next_game") or ctx.get("next_game")
+        if ng:
+            out.append(f"Next: {ng}")
+    if r.get("summary"):
+        out += ["", r["summary"]]
+    out += ["", f"— PARALLAX · {ts} · research only, not financial advice"]
+    return "\n".join(out)
+
+def build_share_card_html(a):
+    """Self-contained, on-brand HTML card — opens in any browser, easy to screenshot/share."""
+    r, ctx = a["result"], a["ctx"]
+    verdict = html.escape(str(r.get("verdict", "N/A")))
+    vc = verdict_class(verdict)
+    accent = {"pos": "#22c55e", "neg": "#ef4444", "neu": "#f59e0b"}[vc]
+    ts = datetime.now(timezone.utc).strftime("%b %d, %Y")
+    if a["domain"] == "stocks":
+        subject = html.escape(f"{ctx.get('name', a['subject'])} ({ctx.get('ticker','')})")
+        sig = r.get("signal", {})
+        metric_label, metric_val = "QUANT SCORE", f"{sig.get('signal_score', '?')}/100"
+        proj = r.get("projections", {})
+        rows = [("1-Week", proj.get("one_week", "—")), ("1-Month", proj.get("one_month", "—")),
+                ("1-Year", proj.get("one_year", "—"))]
+    else:
+        subject = html.escape(str(ctx.get("team_name", a["subject"])))
+        metric_label, metric_val = "WIN PROB", f"{int(r.get('win_probability', 0) * 100)}%"
+        rows = []
+        ng = r.get("next_game") or ctx.get("next_game")
+        if ng:
+            rows.append(("Next game", html.escape(str(ng))[:48]))
+        if r.get("illustrative"):
+            rows.append(("Note", "illustrative — no live game"))
+    rows_html = "".join(
+        f'<div style="display:flex;justify-content:space-between;padding:6px 0;'
+        f'border-bottom:1px solid #232328;font-size:13px"><span style="color:#a1a1aa">{html.escape(str(lb))}</span>'
+        f'<span style="color:#fafafa;font-weight:600">{html.escape(str(v))}</span></div>'
+        for lb, v in rows)
+    summary = html.escape(str(r.get("summary", "")))
+    conf = html.escape(str(r.get("confidence", "")))
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
+<style>body{{margin:0;background:#070709;font-family:'Inter',-apple-system,sans-serif;
+display:flex;justify-content:center;padding:32px}}
+.card{{width:520px;background:linear-gradient(180deg,#131316,#0d0d10);border:1px solid #232328;
+border-radius:16px;padding:28px 30px;color:#fafafa;box-shadow:0 20px 60px -20px rgba(0,0,0,.6)}}
+.brand{{font-family:'JetBrains Mono',monospace;font-size:12px;letter-spacing:.2em;color:#38bdf8}}
+.verdict{{font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:700;letter-spacing:.06em;
+color:{accent};margin:10px 0 2px}}
+.sub{{color:#a1a1aa;font-size:14px;margin-bottom:18px}}
+.metric{{display:inline-block;background:rgba(255,255,255,.04);border:1px solid #232328;border-radius:10px;
+padding:8px 14px;font-family:'JetBrains Mono',monospace;margin-bottom:18px}}
+.metric b{{color:{accent};font-size:18px}} .metric span{{color:#595964;font-size:11px;letter-spacing:.12em}}
+.summary{{font-size:14px;line-height:1.6;color:#d4d4d8;margin-top:14px}}
+.ft{{margin-top:18px;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:.1em;color:#595964;text-transform:uppercase}}</style></head>
+<body><div class="card">
+<div class="brand">PARALLAX</div>
+<div class="verdict">{verdict}</div>
+<div class="sub">{subject} · confidence {conf}</div>
+<div class="metric"><b>{metric_val}</b> <span>{metric_label}</span></div>
+{rows_html}
+<div class="summary">{summary}</div>
+<div class="ft">{ts} · research only, not financial advice</div>
+</div></body></html>"""
+
+def render_share_section(a):
+    """Download/copy controls for sharing a completed analysis."""
+    text = build_share_text(a)
+    card = build_share_card_html(a)
+    fn = _share_filename(a)
+    key = f"{a['domain']}_{a['subject']}"
+    H('<div class="side-section-title" style="margin-top:1.5rem">SHARE THIS ANALYSIS</div>')
+    c1, c2 = st.columns(2)
+    with c1:
+        st.download_button("⬇ Card (HTML)", data=card, file_name=f"{fn}.html",
+                           mime="text/html", key=f"dlc_{key}", width="stretch")
+    with c2:
+        st.download_button("⬇ Summary (text)", data=text, file_name=f"{fn}.txt",
+                           mime="text/plain", key=f"dlt_{key}", width="stretch")
+    st.code(text, language=None)  # Streamlit renders a one-click copy button
+
 def render_saved_analysis(a):
     """Re-draw a completed analysis from session state (no API or LLM calls)."""
     H('<hr class="divider">')
@@ -310,6 +416,7 @@ def render_saved_analysis(a):
             render_debate_panel(a["bull"], a["bear"], a["result"].get("summary",""))
         with col_side:
             render_nba_sidebar(a["ctx"], a["result"])
+    render_share_section(a)
 
 if "history" not in st.session_state:
     st.session_state.history = []
@@ -525,6 +632,7 @@ if page == "NEW ANALYSIS":
                         "ctx":ctx,"bull":bull_r1.strip(),"bear":bear_r1.strip(),"result":result}
             st.session_state.last_analysis = analysis
             st.session_state.history = (st.session_state.history + [analysis])[-12:]
+            render_share_section(analysis)
 
         # ════════ NBA ════════
         elif domain == "sports":
@@ -593,6 +701,7 @@ if page == "NEW ANALYSIS":
                         "ctx":ctx,"bull":bull_r1.strip(),"bear":bear_r1.strip(),"result":result}
             st.session_state.last_analysis = analysis
             st.session_state.history = (st.session_state.history + [analysis])[-12:]
+            render_share_section(analysis)
 
         # ════════ OUT OF SCOPE ════════
         elif domain == "out_of_scope":
