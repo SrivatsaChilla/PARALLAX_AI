@@ -19,7 +19,7 @@ import argparse
 import numpy as np
 import yfinance as yf
 
-from quant import compute_stock_signal
+from first_agent import compute_stock_signal
 from grader import grade_stock_verdict
 
 MIN_HISTORY = 60   # closes required before a date is backtestable

@@ -112,15 +112,7 @@ To grade automatically, there's a GitHub Action at `.github/workflows/grader.yml
 ## The files
 
 - `app.py` — the Streamlit UI
-- `config.py` — shared bootstrap (env + safe print)
-- `llm.py` — LLM clients, `generate()`, the Bull/Bear/Judge debate agents
-- `news.py` — news/catalysts, directional sentiment, market regime
-- `quant.py` — the quant math: signal score + conviction
-- `stocks.py` — stock pipeline (technicals, context, equities judge)
-- `nba.py` — NBA pipeline (win probability, team data, sports judge)
-- `routing.py` — query routing + ticker resolution
-- `db.py` — Supabase client + prediction logging
-- `first_agent.py` — thin compatibility shim re-exporting the above
+- `first_agent.py` — the backend: LLM clients + debate agents, routing, the quant math (signal + conviction), news/sentiment/regime, the stock and NBA pipelines, and Supabase logging
 - `kronos_engine.py` / `kronos_model/` — the Kronos forecast wrapper + vendored model (MIT)
 - `grader.py` — backfills `actual_result` for past predictions
 - `backtest.py` — replays the price signal on historical data to measure edge
