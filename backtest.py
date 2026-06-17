@@ -96,6 +96,36 @@ def quant_verdict(closes, ticker: str) -> str:
     return sig["model_verdict"]
 
 
+def _sma(closes, n: int) -> float:
+    closes = np.asarray(closes, dtype=float)
+    return float(np.mean(closes[-n:])) if len(closes) >= n else float(np.mean(closes))
+
+
+def trend_verdict(closes, ticker: str) -> str:
+    """Trend-following: long above the 50-day SMA with positive 1-month momentum."""
+    closes = np.asarray(closes, dtype=float)
+    if len(closes) < 50:
+        return f"HOLD {ticker}"
+    price = float(closes[-1])
+    sma50 = _sma(closes, 50)
+    ret20 = (closes[-1] / closes[-21] - 1.0) if len(closes) > 21 else 0.0
+    if price > sma50 and ret20 > 0:
+        return f"BUY {ticker}"
+    if price < sma50 and ret20 < 0:
+        return f"SELL {ticker}"
+    return f"HOLD {ticker}"
+
+
+def meanrev_verdict(closes, ticker: str) -> str:
+    """Mean-reversion: fade RSI extremes (buy oversold, sell overbought)."""
+    rsi = rsi_from_closes(closes)
+    if rsi < 30:
+        return f"BUY {ticker}"
+    if rsi > 70:
+        return f"SELL {ticker}"
+    return f"HOLD {ticker}"
+
+
 def kronos_verdict(hist_slice, closes, ticker: str):
     """Returns a verdict using Kronos projections, or None if Kronos unavailable."""
     from kronos_engine import kronos_forecast
@@ -137,16 +167,23 @@ class Tally:
                 f"holds={self.holds:<4} avg-follow-return={avg_ret:+.2f}%")
 
 
-def run_backtest(tickers, step, horizon, use_kronos, max_kronos):
-    quant, kronos, base = Tally("quant"), Tally("kronos"), Tally("baseline")
+def run_backtest(tickers, step, horizon, use_kronos, max_kronos, hist_cache=None, quiet=False):
+    base = Tally("baseline")
+    quant = Tally("quant")
+    trend = Tally("trend")
+    meanrev = Tally("meanrev")
+    kronos = Tally("kronos")
     kronos_runs = 0
+    hist_cache = hist_cache if hist_cache is not None else {}
     for t in tickers:
-        try:
-            hist = yf.Ticker(t).history(period="2y")
-        except Exception as e:
-            print(f"  ⚠️ {t}: history fetch failed ({e})")
-            continue
-        hist = hist.dropna(subset=["Close"])
+        hist = hist_cache.get(t)
+        if hist is None:
+            try:
+                hist = yf.Ticker(t).history(period="2y").dropna(subset=["Close"])
+            except Exception as e:
+                print(f"  ⚠️ {t}: history fetch failed ({e})")
+                continue
+            hist_cache[t] = hist
         closes = hist["Close"].values
         if len(closes) < MIN_HISTORY + horizon + 1:
             print(f"  ⚠️ {t}: not enough history")
@@ -155,27 +192,31 @@ def run_backtest(tickers, step, horizon, use_kronos, max_kronos):
         for i in range(MIN_HISTORY, len(closes) - horizon, step):
             past = closes[: i + 1]                       # data through date T (no lookahead)
             ret = closes[i + horizon] / closes[i] - 1.0  # actual forward move
-            quant.add(quant_verdict(past, t), ret)
             base.add(f"BUY {t}", ret)
+            quant.add(quant_verdict(past, t), ret)
+            trend.add(trend_verdict(past, t), ret)
+            meanrev.add(meanrev_verdict(past, t), ret)
             if use_kronos and kronos_runs < max_kronos:
                 kv = kronos_verdict(hist.iloc[: i + 1], past, t)
                 if kv:
                     kronos.add(kv, ret)
                     kronos_runs += 1
             n_dates += 1
-        print(f"  ✓ {t}: {n_dates} as-of dates")
+        if not quiet:
+            print(f"  ✓ {t}: {n_dates} as-of dates")
 
     print("\n" + "=" * 64)
     print(f"BACKTEST RESULTS  (horizon={horizon}d, step={step})")
     print("=" * 64)
-    print(base.row())
-    print(quant.row())
+    for tally in (base, quant, trend, meanrev):
+        print(tally.row())
     if use_kronos:
         print(kronos.row() + f"   [{kronos_runs} kronos forecasts]")
     print("=" * 64)
     print("acc = % of calls graded correct · avg-follow-return = mean return")
     print("from acting on each call (long BUY / short SELL / flat HOLD).")
     print("Beat the baseline to show edge. News/regime/valuation are neutralized.")
+    return hist_cache
 
 
 if __name__ == "__main__":
@@ -183,8 +224,16 @@ if __name__ == "__main__":
     ap.add_argument("--tickers", default="AAPL,NVDA,TSLA,MSFT")
     ap.add_argument("--step", type=int, default=15, help="trading days between as-of dates")
     ap.add_argument("--horizon", type=int, default=5, help="grading horizon in trading days")
+    ap.add_argument("--horizons", default="", help="comma list to sweep, e.g. 5,21,63 (overrides --horizon)")
     ap.add_argument("--no-kronos", action="store_true", help="skip the (slow) Kronos strategy")
     ap.add_argument("--max", type=int, default=24, help="cap on Kronos forecasts (runtime)")
     args = ap.parse_args()
     tickers = [t.strip().upper() for t in args.tickers.split(",") if t.strip()]
-    run_backtest(tickers, args.step, args.horizon, not args.no_kronos, args.max)
+    if args.horizons.strip():
+        horizons = [int(h) for h in args.horizons.split(",") if h.strip()]
+        cache = {}
+        for h in horizons:
+            cache = run_backtest(tickers, args.step, h, not args.no_kronos, args.max,
+                                 hist_cache=cache, quiet=True)
+    else:
+        run_backtest(tickers, args.step, args.horizon, not args.no_kronos, args.max)

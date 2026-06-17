@@ -336,3 +336,11 @@ def test_bt_baseline_grades_correct_on_riser():
     for i in range(0, len(rising) - 5, 5):
         t.add("BUY X", rising[i + 5] / rising[i] - 1.0)
     assert t.n > 0 and t.hits == t.n   # always-BUY is always right on a monotonic riser
+
+def test_bt_trend_and_meanrev_signals():
+    rising = [100 * (1.01 ** i) for i in range(60)]      # uptrend, high RSI
+    falling = [100 * (0.99 ** i) for i in range(60)]     # downtrend, low RSI
+    assert bt.trend_verdict(rising, "X") == "BUY X"      # above SMA + positive momentum
+    assert bt.trend_verdict(falling, "X") == "SELL X"
+    assert bt.meanrev_verdict(rising, "X") == "SELL X"   # overbought → fade
+    assert bt.meanrev_verdict(falling, "X") == "BUY X"   # oversold → fade
