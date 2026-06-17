@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from first_agent import (route_query, resolve_ticker, supabase_client,
                          prepare_stocks_context, run_stocks_judge, call_debate_agent,
                          prepare_nba_context, run_nba_judge,
-                         fetch_market_regime, compute_stock_signal)
+                         fetch_market_regime, compute_stock_signal,
+                         load_watchlist, save_watchlist, in_watchlist, toggle_watchlist)
 
 st.set_page_config(page_title="PARALLAX", page_icon="◆", layout="wide", initial_sidebar_state="auto")
 with open("styles.css") as f:
@@ -397,6 +398,17 @@ def render_share_section(a):
         st.download_button("⬇ Summary (text)", data=text, file_name=f"{fn}.txt",
                            mime="text/plain", key=f"dlt_{key}", width="stretch")
     st.code(text, language=None)  # Streamlit renders a one-click copy button
+    # ── Watchlist toggle ──
+    ctx = a["ctx"]
+    label = (f'{ctx.get("name", a["subject"])} ({ctx.get("ticker","")})'
+             if a["domain"] == "stocks" else ctx.get("team_name", a["subject"]))
+    entry = {"domain": a["domain"], "subject": a["subject"], "label": label,
+             "query": a.get("query", ""), "added": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
+    saved = in_watchlist(load_watchlist(), a["domain"], a["subject"])
+    def _toggle_wl(e):
+        save_watchlist(toggle_watchlist(load_watchlist(), e))
+    st.button("★ In watchlist — click to remove" if saved else "☆ Add to watchlist",
+              key=f"wl_{key}", on_click=_toggle_wl, args=(entry,), width="stretch")
 
 def render_saved_analysis(a):
     """Re-draw a completed analysis from session state (no API or LLM calls)."""
@@ -445,7 +457,8 @@ def render_query_log(slot):
 query_log_slot = None
 with st.sidebar:
     st.markdown("### PARALLAX")
-    page = st.radio("nav", ["NEW ANALYSIS", "LEADERBOARD"], label_visibility="collapsed")
+    page = st.radio("nav", ["NEW ANALYSIS", "WATCHLIST", "LEADERBOARD"],
+                    label_visibility="collapsed", key="nav")
     st.markdown("---")
     if page == "NEW ANALYSIS":
         st.markdown("### QUERY LOG")
@@ -722,6 +735,38 @@ if page == "NEW ANALYSIS":
     # Deferred so a just-run analysis shows in the log on the same rerun.
     if query_log_slot is not None:
         render_query_log(query_log_slot)
+
+# ════════════════════════════════════════
+#  WATCHLIST
+# ════════════════════════════════════════
+elif page == "WATCHLIST":
+    H('<div class="lb-hero"><div class="hero-badge">SAVED</div>'
+      '<div class="lb-hero-title">WATCHLIST</div>'
+      '<div class="lb-hero-sub">Your tracked names — one click to re-analyze.</div></div>')
+    wl = load_watchlist()
+    if not wl:
+        H('<div class="lb-empty"><div class="lb-empty-title">Watchlist is empty</div>'
+          '<div class="lb-empty-body">Add a name from any analysis with ☆ Add to watchlist.</div></div>')
+    else:
+        def _analyze_wl(e):
+            st.session_state["query_input"] = e.get("query") or f"Analyze {e['label']}"
+            st.session_state["auto_run"] = True
+            st.session_state["nav"] = "NEW ANALYSIS"
+        def _remove_wl(e):
+            save_watchlist(toggle_watchlist(load_watchlist(), e))
+        for i, e in enumerate(reversed(wl)):
+            tag = "STK" if e["domain"] == "stocks" else "NBA"
+            c1, c2, c3 = st.columns([6, 2, 2])
+            with c1:
+                H(f'<div class="proj-row"><span class="proj-label">[{tag}]</span> '
+                  f'<b style="color:#fafafa">{html.escape(str(e.get("label", e["subject"])))}</b> '
+                  f'<span style="color:#52525b;font-size:0.7rem">· added {html.escape(str(e.get("added","")))}</span></div>')
+            with c2:
+                st.button("Analyze", key=f"wla_{i}", on_click=_analyze_wl, args=(e,),
+                          type="primary", width="stretch")
+            with c3:
+                st.button("Remove", key=f"wlr_{i}", on_click=_remove_wl, args=(e,),
+                          type="secondary", width="stretch")
 
 # ════════════════════════════════════════
 #  LEADERBOARD

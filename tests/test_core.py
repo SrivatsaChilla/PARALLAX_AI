@@ -344,3 +344,21 @@ def test_bt_trend_and_meanrev_signals():
     assert bt.trend_verdict(falling, "X") == "SELL X"
     assert bt.meanrev_verdict(rising, "X") == "SELL X"   # overbought → fade
     assert bt.meanrev_verdict(falling, "X") == "BUY X"   # oversold → fade
+
+
+# ─── watchlist persistence (pure helpers) ───
+def test_watchlist_toggle_and_membership():
+    e1 = {"domain": "stocks", "subject": "NVDA", "label": "NVIDIA (NVDA)"}
+    e2 = {"domain": "sports", "subject": "Lakers", "label": "Los Angeles Lakers"}
+    items = fa.toggle_watchlist([], e1)          # add
+    assert fa.in_watchlist(items, "stocks", "nvda")  # case-insensitive
+    items = fa.toggle_watchlist(items, e2)        # add second
+    assert len(items) == 2
+    items = fa.toggle_watchlist(items, e1)        # remove first
+    assert len(items) == 1
+    assert not fa.in_watchlist(items, "stocks", "NVDA")
+    assert fa.in_watchlist(items, "sports", "Lakers")
+
+def test_watchlist_key_normalizes():
+    assert fa.watchlist_key("stocks", " nvda ") == fa.watchlist_key("stocks", "NVDA")
+    assert fa.watchlist_key("stocks", "NVDA") != fa.watchlist_key("sports", "NVDA")

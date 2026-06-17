@@ -486,6 +486,43 @@ def log_prediction(domain: str, target: str, llm_verdict: str,
         print(f"   ⚠️ Supabase insert failed: {e}")
 
 
+# ─── WATCHLIST (local JSON — zero setup, survives restarts) ───
+WATCHLIST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watchlist.json")
+
+
+def watchlist_key(domain: str, subject: str) -> str:
+    return f"{domain}:{str(subject).strip().upper()}"
+
+
+def in_watchlist(items: list, domain: str, subject: str) -> bool:
+    k = watchlist_key(domain, subject)
+    return any(watchlist_key(i.get("domain"), i.get("subject")) == k for i in items)
+
+
+def toggle_watchlist(items: list, entry: dict) -> list:
+    """Add `entry` if absent, remove it if present. Returns a new list (pure)."""
+    k = watchlist_key(entry["domain"], entry["subject"])
+    without = [i for i in items if watchlist_key(i.get("domain"), i.get("subject")) != k]
+    return items + [entry] if len(without) == len(items) else without
+
+
+def load_watchlist() -> list:
+    try:
+        with open(WATCHLIST_PATH) as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return []
+
+
+def save_watchlist(items: list) -> None:
+    try:
+        with open(WATCHLIST_PATH, "w") as f:
+            json.dump(items, f, indent=2)
+    except OSError as e:
+        print(f"   ⚠️ Could not save watchlist: {e}")
+
+
 # ─── QUANT ENGINE ───
 # Closed-form logistic coefficients. These are documented heuristic priors,
 # not learned weights — but applying them directly is honest, deterministic,
