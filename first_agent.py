@@ -1287,6 +1287,12 @@ def stocks_agent(ticker: str, original_query: str) -> dict:
 
 
 # ─── NBA SPORTS AGENT ───
+# nba_api defaults to a 30s timeout and is frequently slow or IP-blocked from
+# cloud hosts; cap each call so a hang degrades to "data unavailable" fast
+# rather than freezing the run (the callers already handle the timeout).
+NBA_API_TIMEOUT = 10
+
+
 def _resolve_nba_team(subject: str) -> Optional[dict]:
     """Fuzzy-match a name to nba_api team list."""
     all_teams = nba_teams_static.get_teams()
@@ -1353,7 +1359,7 @@ def _find_next_nba_game(team_id: int, lookahead_days: int = 14) -> tuple[str, di
     for offset in range(0, lookahead_days + 1):
         game_date = date.today() + timedelta(days=offset)
         try:
-            board = scoreboardv2.ScoreboardV2(game_date=game_date.strftime("%Y-%m-%d"), league_id='00')
+            board = scoreboardv2.ScoreboardV2(game_date=game_date.strftime("%Y-%m-%d"), league_id='00', timeout=NBA_API_TIMEOUT)
             label, info = _extract_game_info(board, team_id)
             if info:
                 when = "Today" if offset == 0 else game_date.strftime("%b %d")
@@ -1369,7 +1375,8 @@ def _recent_team_stats(team_id: int, season_str: str) -> dict:
     for season_type in ["Playoffs", "Regular Season"]:
         try:
             log = teamgamelog.TeamGameLog(
-                team_id=team_id, season=season_str, season_type_all_star=season_type
+                team_id=team_id, season=season_str, season_type_all_star=season_type,
+                timeout=NBA_API_TIMEOUT
             )
             df = log.get_data_frames()[0]
             df = df[(df["WL"].isin(["W", "L"])) & (df["PTS"] > 0)].head(5)
@@ -1417,7 +1424,7 @@ def prepare_nba_context(subject: str) -> dict:
     board = None
     todays_game_info, todays_game = "No game scheduled today.", {}
     try:
-        board = scoreboardv2.ScoreboardV2(game_date=date.today().strftime("%Y-%m-%d"), league_id='00')
+        board = scoreboardv2.ScoreboardV2(game_date=date.today().strftime("%Y-%m-%d"), league_id='00', timeout=NBA_API_TIMEOUT)
         todays_game_info, todays_game = _extract_game_info(board, team_id)
         if not todays_game:
             todays_game_info = "No game scheduled today."
@@ -1434,10 +1441,10 @@ def prepare_nba_context(subject: str) -> dict:
     season_str = _nba_season_for_today()
 
     try:
-        log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Playoffs')
+        log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Playoffs', timeout=NBA_API_TIMEOUT)
         df = log.get_data_frames()[0]
         if df.empty:
-            log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Regular Season')
+            log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Regular Season', timeout=NBA_API_TIMEOUT)
             df = log.get_data_frames()[0]
             season_label = "Regular Season"
         else:

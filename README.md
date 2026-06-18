@@ -42,6 +42,8 @@ Kronos is stocks-only (it's a candlestick model), so the option doesn't show up 
 
 Everything quantitative — RSI, valuation score, GBM-style projections, win probability — is real math in Python. The LLMs only write the prose verdict and the back-and-forth.
 
+> **A note on `nba_api`:** the NBA endpoints are unofficial and frequently slow or rate-limited, and they're often IP-blocked from cloud hosts (Streamlit Cloud, GitHub Actions). Calls are capped at a short timeout and fail gracefully, so a blocked endpoint shows "data unavailable" instead of hanging the app. If the NBA tab or the daily grader comes up empty in a cloud deploy, this is usually why — it works reliably from a local run.
+
 ## Running it
 
 You'll need Python 3.11 or newer.

@@ -39,6 +39,9 @@ def _get_supabase_client():
 # Minimum age before grading (hours)
 MIN_AGE_HOURS = 1
 
+# Cap nba_api calls (default 30s) so a slow/blocked endpoint fails fast in CI.
+NBA_API_TIMEOUT = 10
+
 
 # ─── PURE VERDICT LOGIC (unit-tested in tests/) ───
 def grade_stock_verdict(verdict: str, pred_close: float, next_close: float) -> Optional[bool]:
@@ -250,7 +253,7 @@ def grade_sports(row: dict) -> Optional[bool]:
         for season_type in ["Playoffs", "Regular Season"]:
             log = teamgamelog.TeamGameLog(
                 team_id=team_id, season=season_str,
-                season_type_all_star=season_type
+                season_type_all_star=season_type, timeout=NBA_API_TIMEOUT
             )
             df = log.get_data_frames()[0]
             if not df.empty:
