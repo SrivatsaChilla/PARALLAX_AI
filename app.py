@@ -8,6 +8,8 @@ from first_agent import (route_query, resolve_ticker, supabase_client,
                          fetch_market_regime, compute_stock_signal,
                          load_watchlist, save_watchlist, in_watchlist, toggle_watchlist)
 
+APP_VERSION = "4.0"   # single source for the header + footer version string
+
 st.set_page_config(page_title="PARALLAX", page_icon="◆", layout="wide", initial_sidebar_state="auto")
 _CSS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "styles.css")
 with open(_CSS_PATH) as f:
@@ -46,8 +48,11 @@ def err_html(msg, limit=240):
     text = " ".join(str(msg).split())[:limit]
     return f'<div class="err-card"><strong>[ERR]</strong> {html.escape(text)}</div>'
 
-def render_gauge(score, label="AI SCORE"):
-    color = "#22c55e" if score >= 65 else "#f59e0b" if score >= 40 else "#ef4444"
+def render_gauge(score, label="AI SCORE", pos_at=58, neu_at=45):
+    # Color bands mirror the verdict thresholds so a BUY never shows an amber
+    # ring: stocks use the signal's BUY(>=58)/HOLD(>=45) cutoffs; NBA passes
+    # 50/50 for a binary WINS/LOSES gauge.
+    color = "#22c55e" if score >= pos_at else "#f59e0b" if score >= neu_at else "#ef4444"
     fig = go.Figure(go.Pie(values=[score, 100-score], hole=0.78,
         marker=dict(colors=[color, "rgba(255,255,255,0.05)"],
                     line=dict(color="rgba(0,0,0,0)", width=0)),
@@ -226,7 +231,7 @@ def render_stocks_sidebar(ctx, result):
     H('<div class="side-section-title">ALPHA FACTORS <span style="font-size:0.55rem;color:#52525b">(computed)</span></div>')
     render_alpha_bar(f"Momentum (RSI {tech.get('rsi_14','?')})", alpha.get("momentum",50))
     render_alpha_bar("Valuation", alpha.get("valuation",50))
-    render_alpha_bar("Sentiment", alpha.get("sentiment",50))
+    render_alpha_bar("Analyst", alpha.get("sentiment",50))
     if catalysts:
         H('<div class="side-section-title">CATALYSTS</div>')
         render_alpha_bar("News Risk", catalysts.get("risk_score", 0))
@@ -264,7 +269,7 @@ def render_nba_chart(ctx):
 def render_nba_sidebar(ctx, result):
     catalysts = ctx.get("catalysts", {})
     wp = int(result.get("win_probability",0)*100)
-    H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB"); H('</div>')
+    H('<div class="gauge-section">'); render_gauge(wp, "WIN PROB", pos_at=50, neu_at=50); H('</div>')
     H(f'<div class="verdict-badge {verdict_class(result["verdict"])}">{html.escape(result["verdict"])}</div>')
     H(f'<div class="target-subject">Target Subject: {html.escape(ctx["team_name"])}</div>')
     if result.get("illustrative") or ctx.get("data_quality") == "no_game":
@@ -472,7 +477,7 @@ with st.sidebar:
 if page == "NEW ANALYSIS":
     # ─── HEADER ───
     mode = st.session_state.mode
-    H('<div class="header-bar"><div class="header-logo">PARALLAX <span>v4.0</span></div>'
+    H(f'<div class="header-bar"><div class="header-logo">PARALLAX <span>v{APP_VERSION}</span></div>'
       '<div class="header-status"><span class="live-dot"></span>LIVE FEED · GROQ × GEMINI</div></div>')
     selected_mode = st.radio(
         "mode_toggle", ["equities", "sports"],
@@ -838,4 +843,4 @@ elif page == "LEADERBOARD":
             th+=f'<tr><td>{html.escape(ds)}</td><td>[{tg}]</td><td><b>{target}</b></td><td>{verdict}</td><td><span class="lb-badge {bc}">{bt}</span></td></tr>'
         th+="</tbody></table>"; H(th)
 
-H('<div class="app-ft">PARALLAX V4.0 • INDEPENDENT AI ANALYSTS • SUPABASE BACKEND</div>')
+H(f'<div class="app-ft">PARALLAX V{APP_VERSION} • INDEPENDENT AI ANALYSTS • SUPABASE BACKEND</div>')
