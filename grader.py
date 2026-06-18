@@ -25,12 +25,16 @@ from nba_api.stats.endpoints import teamgamelog
 load_dotenv()
 
 # ─── SUPABASE CLIENT ───
-_sb_url = os.environ.get("SUPABASE_URL")
-_sb_key = os.environ.get("SUPABASE_KEY")
-if not _sb_url or not _sb_key:
-    print("❌ SUPABASE_URL and SUPABASE_KEY must be set in .env")
-    sys.exit(1)
-sb = create_client(_sb_url, _sb_key)
+# Built lazily inside run_grader() — importing this module for its pure verdict
+# and calibration helpers (backtest.py, the Streamlit leaderboard) must never
+# require Supabase config or exit the process.
+def _get_supabase_client():
+    sb_url = os.environ.get("SUPABASE_URL")
+    sb_key = os.environ.get("SUPABASE_KEY")
+    if not sb_url or not sb_key:
+        print("❌ SUPABASE_URL and SUPABASE_KEY must be set in .env")
+        sys.exit(1)
+    return create_client(sb_url, sb_key)
 
 # Minimum age before grading (hours)
 MIN_AGE_HOURS = 1
@@ -298,6 +302,8 @@ def run_grader(dry_run: bool = False):
     print("=" * 60)
     print("🔍 OUTCOME EVALUATOR — The Grader")
     print("=" * 60)
+
+    sb = _get_supabase_client()
 
     # Fetch ungraded rows
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=MIN_AGE_HOURS)).isoformat()

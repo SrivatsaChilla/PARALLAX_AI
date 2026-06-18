@@ -128,6 +128,26 @@ def test_predicted_team_win():
     assert grader.predicted_team_win("maybe later") is None
 
 
+def test_grader_importable_without_supabase():
+    """Importing grader for its pure helpers (backtest.py, the leaderboard) must
+    not require Supabase config or call sys.exit at import time. Runs in a temp
+    cwd with the env unset so no .env is picked up."""
+    import subprocess
+    import sys as _sys
+    import tempfile
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("SUPABASE_URL", "SUPABASE_KEY")}
+    env["PYTHONPATH"] = repo
+    with tempfile.TemporaryDirectory() as d:   # cwd with no .env to load
+        r = subprocess.run(
+            [_sys.executable, "-c",
+             "import grader; assert callable(grader.grade_stock_verdict); print('OK')"],
+            capture_output=True, text=True, env=env, cwd=d)
+    assert r.returncode == 0, f"grader import exited: {r.stderr}"
+    assert "OK" in r.stdout
+
+
 # ─── calibration ───
 def test_parse_confidence():
     assert grader.parse_confidence("62%") == 0.62
