@@ -296,28 +296,8 @@ def test_stocks_judge_survives_llm_outage(monkeypatch):
     assert res["confidence"].endswith("%")
 
 
-# ─── backtest harness (price-only, point-in-time) ───
+# ─── backtest harness (price-only, point-in-time helpers) ───
 import backtest as bt
-
-def test_rsi_from_closes_direction():
-    rising = list(range(1, 60))          # strictly increasing
-    falling = list(range(60, 1, -1))     # strictly decreasing
-    assert bt.rsi_from_closes(rising) > 70
-    assert bt.rsi_from_closes(falling) < 30
-
-def test_gbm_projection_drift_sign():
-    rising = [100 * (1.01 ** i) for i in range(60)]   # ~+1%/day
-    projs, ann_vol = bt.gbm_projections(rising)
-    assert projs["one_week"] > 0
-    assert ann_vol >= 0
-
-def test_build_technicals_shape():
-    closes = [100 * (1.005 ** i) for i in range(80)]
-    tech = bt.build_technicals(closes)
-    assert tech["alpha_factors"]["valuation"] == 50      # neutralized
-    assert tech["alpha_factors"]["sentiment"] == 50
-    assert tech["projections"]["one_week"].endswith("%")
-    assert 0 <= tech["alpha_factors"]["momentum"] <= 100
 
 def test_backtest_tally_grades_and_follows():
     # A BUY that rose 3% should grade correct and contribute +3% follow-return.
@@ -327,10 +307,6 @@ def test_backtest_tally_grades_and_follows():
     assert tl.n == 2 and tl.hits == 2
     import numpy as _np
     assert _np.mean(tl.signed_returns) > 0
-
-
-# ─── backtest harness (pure point-in-time helpers) ───
-import backtest as bt
 
 def test_bt_rsi_direction():
     assert bt.rsi_from_closes(list(range(1, 60))) > 70      # monotonic up
