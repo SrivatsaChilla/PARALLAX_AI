@@ -863,11 +863,9 @@ def compute_stock_signal(technicals: dict, catalysts: dict = None, ticker: str =
     if ticker:
         model_verdict = f"{model_verdict} {ticker.upper()}"
 
-    confidence = int(round(_clamp(50 + abs(signal_score - 50) * 0.9, 35, 90)))
     return {
         "signal_score": signal_score,
         "model_verdict": model_verdict,
-        "model_confidence": f"{confidence}%",
         "components": {
             "projection": int(round(projection_score)),
             "risk_penalty": round(risk_penalty, 1),
@@ -1206,7 +1204,7 @@ def run_stocks_judge(ctx: dict, original_query: str,
                 f"1W={technicals.get('projections', {}).get('one_week', 'N/A')} "
                 f"1M={technicals.get('projections', {}).get('one_month', 'N/A')}\n"
                 f"  Computed Sidebar Signal: {signal.get('model_verdict', 'N/A')} "
-                f"({signal.get('signal_score', 'N/A')}/100, conviction {signal.get('model_confidence', 'N/A')})\n")
+                f"({signal.get('signal_score', 'N/A')}/100, conviction {conf_str})\n")
     catalyst_ctx = f"\nCatalyst / News Context:\n{ctx.get('catalysts', {}).get('summary', 'No catalyst context available.')}\n"
     _cat = ctx.get("catalysts", {})
     _reg = ctx.get("regime", {})
