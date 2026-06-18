@@ -366,3 +366,11 @@ def test_watchlist_toggle_and_membership():
 def test_watchlist_key_normalizes():
     assert fa.watchlist_key("stocks", " nvda ") == fa.watchlist_key("stocks", "NVDA")
     assert fa.watchlist_key("stocks", "NVDA") != fa.watchlist_key("sports", "NVDA")
+
+def test_watchlist_save_is_atomic(tmp_path, monkeypatch):
+    p = tmp_path / "watchlist.json"
+    monkeypatch.setattr(fa, "WATCHLIST_PATH", str(p))
+    fa.save_watchlist([{"domain": "stocks", "subject": "NVDA"}])
+    assert fa.load_watchlist() == [{"domain": "stocks", "subject": "NVDA"}]
+    # the temp file is renamed into place, never left behind
+    assert not (tmp_path / "watchlist.json.tmp").exists()

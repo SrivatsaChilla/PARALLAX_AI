@@ -516,11 +516,19 @@ def load_watchlist() -> list:
 
 
 def save_watchlist(items: list) -> None:
+    # Write to a sibling temp file then atomically rename, so a crash mid-write
+    # can never leave a half-written (and silently-dropped) watchlist.
+    tmp = WATCHLIST_PATH + ".tmp"
     try:
-        with open(WATCHLIST_PATH, "w") as f:
+        with open(tmp, "w") as f:
             json.dump(items, f, indent=2)
+        os.replace(tmp, WATCHLIST_PATH)
     except OSError as e:
         print(f"   ⚠️ Could not save watchlist: {e}")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 # ─── QUANT ENGINE ───
