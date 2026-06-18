@@ -947,10 +947,14 @@ def nba_confidence(win_prob: float) -> int:
     return int(round(max(50, min(80, conf))))
 
 
-def compute_technicals(stock, info: dict) -> dict:
+def compute_technicals(stock, info: dict, hist_1y=None) -> dict:
     """Calculate REAL technical indicators from yfinance data.
     Returns alpha_factors (0-100 ints) and projections (formatted % strings).
-    Everything here is deterministic math — no LLM involved."""
+    Everything here is deterministic math — no LLM involved.
+
+    hist_1y: optional pre-fetched ~1y daily history. When omitted it is fetched
+    here; passing it lets the caller reuse a single download (the price chart
+    slices the same frame) instead of re-fetching."""
 
     result = {
         "alpha_factors": {"valuation": 50, "momentum": 50, "sentiment": 50},
@@ -961,11 +965,12 @@ def compute_technicals(stock, info: dict) -> dict:
         "annualized_vol": 0.0,
     }
 
-    # ── Fetch 1 year of history for robust calculations ──
-    try:
-        hist_1y = stock.history(period="1y")
-    except Exception:
-        return result
+    # ── ~1 year of history for robust calculations (reuse caller's if given) ──
+    if hist_1y is None:
+        try:
+            hist_1y = stock.history(period="1y")
+        except Exception:
+            return result
 
     if hist_1y.empty or len(hist_1y) < 20:
         return result
@@ -1120,7 +1125,10 @@ def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
             f"Next Earnings: {earn_str}",
         ])
 
-        hist = stock.history(period="1mo")
+        # One ~1y history fetch, reused for the technicals and sliced to its
+        # tail for the ~30-day chart — avoids re-downloading a subset (1mo ⊂ 1y).
+        hist_1y = stock.history(period="1y")
+        hist = hist_1y.tail(22) if not hist_1y.empty else hist_1y
         price_history = [
             {"Date": idx.strftime("%Y-%m-%d"), "Close": round(row["Close"], 2), "Volume": int(row["Volume"])}
             for idx, row in hist.iterrows()
@@ -1137,8 +1145,8 @@ def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
                            f"  30-Day Change: {pct_30d:+.2%}\n"
                            f"  Annualized Volatility: {daily_vol * (252**0.5):.2%}")
 
-        # ── Compute REAL technical indicators ──
-        technicals = compute_technicals(stock, info)
+        # ── Compute REAL technical indicators (reuse the single 1y fetch) ──
+        technicals = compute_technicals(stock, info, hist_1y=hist_1y)
         catalysts = fetch_stock_catalysts(stock, ticker.upper(), name, info.get("sector", ""))
 
         # Surface directional news sentiment to the debaters/judge.
