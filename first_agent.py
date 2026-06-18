@@ -1234,7 +1234,7 @@ Rules:
 - No text outside JSON. Do NOT include a verdict, confidence, projections, or alpha_factors — those are computed externally."""
 
     try:
-        raw = generate(prompt, max_tokens=250, temperature=0.2)
+        raw = call_debate_agent(prompt, "⚖️  Judge", max_tokens=350)
         parsed = _parse_llm_json(raw)
         summary = str(parsed.get("summary", "")).strip()
     except Exception as e:

@@ -278,7 +278,9 @@ def test_response_cache_is_bounded():
 def test_stocks_judge_survives_llm_outage(monkeypatch):
     def _boom(*a, **k):
         raise RuntimeError("all providers down")
-    monkeypatch.setattr(fa, "generate", _boom)
+    # The stock judge narrates via call_debate_agent (same path as the debaters
+    # and the NBA judge); a total outage must fall back to a data-driven summary.
+    monkeypatch.setattr(fa, "call_debate_agent", _boom)
     monkeypatch.setattr(fa, "log_prediction", lambda *a, **k: None)
     tech = {"alpha_factors": {"momentum": 60, "valuation": 40, "sentiment": 70},
             "projections": {"one_day": "0%", "one_week": "+1%", "one_month": "+3%", "one_year": "+10%"},
