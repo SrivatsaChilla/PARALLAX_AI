@@ -9,7 +9,8 @@ from first_agent import (route_query, resolve_ticker, supabase_client,
                          load_watchlist, save_watchlist, in_watchlist, toggle_watchlist)
 
 st.set_page_config(page_title="PARALLAX", page_icon="◆", layout="wide", initial_sidebar_state="auto")
-with open("styles.css") as f:
+_CSS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "styles.css")
+with open(_CSS_PATH) as f:
     st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 # Viewport meta for proper mobile rendering
 st.markdown('<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">', unsafe_allow_html=True)
