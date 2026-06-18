@@ -179,6 +179,12 @@ def test_reliability_buckets():
     assert by_label["90–100%"]["n"] == 1
     assert by_label["90–100%"]["hit_rate"] == 100.0
 
+def test_reliability_buckets_cover_conviction_floor():
+    # Stock conviction floors at 45%, so a 45–49% call must land in a bucket
+    # (the first edge used to start at 0.50 and silently dropped these).
+    buckets = grader.reliability_buckets([{"confidence": "47%", "actual_result": True}])
+    assert "45–50%" in {b["label"] for b in buckets}
+
 
 # ─── directional news sentiment ───
 def test_keyword_sentiment_direction():

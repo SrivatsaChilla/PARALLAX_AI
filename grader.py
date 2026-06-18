@@ -107,7 +107,9 @@ def reliability_buckets(rows: list) -> list:
     Returns dicts {label, low, high, n, avg_conf, hit_rate} for non-empty bins,
     so a calibrated model has hit_rate ≈ avg_conf in each.
     """
-    edges = [(0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
+    # First bucket starts at 0.45: stock conviction floors at 45%, so a 45–49%
+    # call must land somewhere instead of being silently dropped.
+    edges = [(0.45, 0.5), (0.5, 0.6), (0.6, 0.7), (0.7, 0.8), (0.8, 0.9), (0.9, 1.01)]
     out = []
     for low, high in edges:
         confs, hits = [], []
