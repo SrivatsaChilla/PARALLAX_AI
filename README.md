@@ -18,6 +18,8 @@ Switch to sports and you get the same shape for an NBA team: recent box scores, 
 
 There's also a leaderboard page that tracks how often the Judge has actually been right (once you run the grader against finished games or next-day price moves).
 
+A few conveniences around the edges: save any name to a **watchlist** to re-run it in one click, **share** a finished analysis as a self-contained HTML card or a plain-text summary, and set up **verdict-flip alerts** that notify you when a call changes (e.g. `BUY → SELL`) — see [Verdict-flip alerts](#verdict-flip-alerts-optional) below.
+
 ## Analysis modes (stocks)
 
 There's a toggle with three options that changes how the analysis runs:
@@ -39,6 +41,7 @@ Kronos is stocks-only (it's a candlestick model), so the option doesn't show up 
 | LLM (debate + judge) | Gemini 2.5 Flash, with Groq Llama 4 and Gemini 2.0 Flash as fallbacks |
 | Neural forecast (optional) | Kronos-small, an open candlestick model (PyTorch) — only loads in Kronos mode |
 | Stored predictions | Supabase (optional) |
+| Email alerts | SMTP (optional) — verdict-flip notifications |
 
 Everything quantitative — RSI, valuation score, GBM-style projections, win probability — is real math in Python. The LLMs only write the prose verdict and the back-and-forth.
 
