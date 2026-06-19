@@ -374,3 +374,48 @@ def test_watchlist_save_is_atomic(tmp_path, monkeypatch):
     assert fa.load_watchlist() == [{"domain": "stocks", "subject": "NVDA"}]
     # the temp file is renamed into place, never left behind
     assert not (tmp_path / "watchlist.json.tmp").exists()
+
+
+# ─── alerts: verdict-flip detection (pure) + orchestration ───
+import alerts as al
+
+def test_verdict_side_reads_stock_verb_and_nba_outcome():
+    assert al.verdict_side("STRONG BUY NVDA") == "BUY-side"
+    assert al.verdict_side("BUY AAPL") == "BUY-side"
+    assert al.verdict_side("HOLD MSFT") == "HOLD"
+    assert al.verdict_side("AVOID XYZ") == "SELL-side"
+    assert al.verdict_side("SELL TSLA") == "SELL-side"
+    assert al.verdict_side("LAKERS WINS") == "WIN"
+    assert al.verdict_side("SPURS LOSES") == "LOSE"
+    # leading verb wins over a ticker that contains an outcome word
+    assert al.verdict_side("BUY WIN") == "BUY-side"
+    assert al.verdict_side("???") is None
+
+def test_detect_flip():
+    assert al.detect_flip("BUY NVDA", "SELL NVDA") is True
+    assert al.detect_flip("HOLD AAPL", "BUY AAPL") is True
+    assert al.detect_flip("LAKERS WINS", "LAKERS LOSES") is True
+    assert al.detect_flip("BUY NVDA", "STRONG BUY NVDA") is False   # same side
+    assert al.detect_flip("BUY NVDA", "BUY NVDA") is False
+    assert al.detect_flip(None, "BUY NVDA") is False                # first sighting
+    assert al.detect_flip("", "SELL NVDA") is False
+
+def test_run_alerts_detects_flip_and_notifies(monkeypatch):
+    monkeypatch.setattr(al, "load_watchlist",
+                        lambda: [{"domain": "stocks", "subject": "NVDA", "label": "NVIDIA (NVDA)"}])
+    monkeypatch.setattr(al, "load_state", lambda: {"stocks:NVDA": {"verdict": "BUY NVDA"}})
+    monkeypatch.setattr(al, "current_stock_verdict", lambda s: "SELL NVDA")
+    sent = []
+    monkeypatch.setattr(al, "notify", lambda subj, body: sent.append(subj) or True)
+    al.run_alerts(dry_run=True)   # dry: no state write, no real email
+    assert any("flipped to SELL NVDA" in s for s in sent)
+
+def test_run_alerts_no_flip_when_side_unchanged(monkeypatch):
+    monkeypatch.setattr(al, "load_watchlist",
+                        lambda: [{"domain": "stocks", "subject": "NVDA", "label": "NVIDIA"}])
+    monkeypatch.setattr(al, "load_state", lambda: {"stocks:NVDA": {"verdict": "BUY NVDA"}})
+    monkeypatch.setattr(al, "current_stock_verdict", lambda s: "STRONG BUY NVDA")
+    sent = []
+    monkeypatch.setattr(al, "notify", lambda subj, body: sent.append(subj) or True)
+    al.run_alerts(dry_run=True)
+    assert sent == []   # BUY → STRONG BUY is the same side, not a flip

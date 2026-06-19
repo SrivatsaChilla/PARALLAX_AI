@@ -32,5 +32,6 @@ Thumbs.db
 # ─── Streamlit ───
 .streamlit/secrets.toml
 
-# Local watchlist (runtime data)
+# Local runtime data
 watchlist.json
+alerts_state.json

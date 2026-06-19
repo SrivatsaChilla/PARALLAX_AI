@@ -69,6 +69,12 @@ GEMINI_API_KEY=...
 GROQ_API_KEY=...
 SUPABASE_URL=...        # optional, only if you want the leaderboard
 SUPABASE_KEY=...        # optional
+
+SMTP_HOST=...           # optional, only for email verdict-flip alerts
+SMTP_PORT=587           # optional (defaults to 587)
+SMTP_USER=...           # optional
+SMTP_PASS=...           # optional (e.g. a Gmail app password)
+ALERT_TO=...            # optional (defaults to SMTP_USER)
 ```
 
 Then:
@@ -111,12 +117,28 @@ After predictions accumulate, run `python grader.py` to score the ones whose out
 
 To grade automatically, there's a GitHub Action at `.github/workflows/grader.yml` that runs daily. For it to work, add two repository secrets on GitHub (Settings → Secrets and variables → Actions): `SUPABASE_URL` and `SUPABASE_KEY`. You can also trigger it manually from the Actions tab.
 
+## Verdict-flip alerts (optional)
+
+`alerts.py` watches the names on your watchlist and tells you when a verdict flips — BUY → SELL, HOLD → BUY, WINS → LOSES. It re-derives each verdict from the deterministic signal (no LLM, no cost), compares it to the verdict it last saw (kept in a local `alerts_state.json`), and emails you on a change:
+
+```bash
+python alerts.py          # check, notify on flips, remember the new verdicts
+python alerts.py --dry    # check + print only — no email, no state change
+```
+
+Email goes out over SMTP when `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` / `ALERT_TO` are set (a Gmail address + [app password](https://support.google.com/accounts/answer/185833) works). Without them it just prints each flip to the console, so it's safe to run either way. The watchlist and state are local files, so run it from your machine — e.g. a cron entry every weekday after the close:
+
+```cron
+30 16 * * 1-5  cd /path/to/PARALLAX_AI && /usr/bin/python3 alerts.py >> alerts.log 2>&1
+```
+
 ## The files
 
 - `app.py` — the Streamlit UI
 - `first_agent.py` — the backend: LLM clients + debate agents, routing, the quant math (signal + conviction), news/sentiment/regime, the stock and NBA pipelines, and Supabase logging
 - `kronos_engine.py` / `kronos_model/` — the Kronos forecast wrapper + vendored model (MIT)
 - `grader.py` — backfills `actual_result` for past predictions
+- `alerts.py` — verdict-flip notifier: re-checks your watchlist and emails on a change
 - `backtest.py` — replays the price signal on historical data to measure edge
 - `styles.css` — the look and feel
 - `requirements.txt` — Python dependencies (`requirements-kronos.txt` for Kronos)
