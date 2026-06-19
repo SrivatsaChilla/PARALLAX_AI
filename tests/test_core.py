@@ -405,17 +405,45 @@ def test_run_alerts_detects_flip_and_notifies(monkeypatch):
                         lambda: [{"domain": "stocks", "subject": "NVDA", "label": "NVIDIA (NVDA)"}])
     monkeypatch.setattr(al, "load_state", lambda: {"stocks:NVDA": {"verdict": "BUY NVDA"}})
     monkeypatch.setattr(al, "current_stock_verdict", lambda s: "SELL NVDA")
+    monkeypatch.setattr(al, "save_state", lambda state: None)
     sent = []
     monkeypatch.setattr(al, "notify", lambda subj, body: sent.append(subj) or True)
-    al.run_alerts(dry_run=True)   # dry: no state write, no real email
+    al.run_alerts(dry_run=False)   # not dry → notify fires (stubbed, no real email)
     assert any("flipped to SELL NVDA" in s for s in sent)
+
+def test_run_alerts_dry_suppresses_email(monkeypatch):
+    monkeypatch.setattr(al, "load_watchlist",
+                        lambda: [{"domain": "stocks", "subject": "NVDA", "label": "NVIDIA"}])
+    monkeypatch.setattr(al, "load_state", lambda: {"stocks:NVDA": {"verdict": "BUY NVDA"}})
+    monkeypatch.setattr(al, "current_stock_verdict", lambda s: "SELL NVDA")
+    sent = []
+    monkeypatch.setattr(al, "notify", lambda subj, body: sent.append(subj) or True)
+    al.run_alerts(dry_run=True)   # dry → flip detected but notify must NOT fire
+    assert sent == []
 
 def test_run_alerts_no_flip_when_side_unchanged(monkeypatch):
     monkeypatch.setattr(al, "load_watchlist",
                         lambda: [{"domain": "stocks", "subject": "NVDA", "label": "NVIDIA"}])
     monkeypatch.setattr(al, "load_state", lambda: {"stocks:NVDA": {"verdict": "BUY NVDA"}})
     monkeypatch.setattr(al, "current_stock_verdict", lambda s: "STRONG BUY NVDA")
+    monkeypatch.setattr(al, "save_state", lambda state: None)
     sent = []
     monkeypatch.setattr(al, "notify", lambda subj, body: sent.append(subj) or True)
-    al.run_alerts(dry_run=True)
+    al.run_alerts(dry_run=False)
     assert sent == []   # BUY → STRONG BUY is the same side, not a flip
+
+def test_supabase_flips_finds_side_changes():
+    rows = [
+        {"domain": "stocks", "target": "NVDA", "llm_verdict": "BUY NVDA", "created_at": "2026-06-10T00:00:00Z"},
+        {"domain": "stocks", "target": "NVDA", "llm_verdict": "SELL NVDA", "created_at": "2026-06-12T00:00:00Z"},
+        {"domain": "stocks", "target": "AAPL", "llm_verdict": "BUY AAPL", "created_at": "2026-06-11T00:00:00Z"},
+        {"domain": "stocks", "target": "AAPL", "llm_verdict": "STRONG BUY AAPL", "created_at": "2026-06-12T00:00:00Z"},
+        {"domain": "sports", "target": "Lakers", "llm_verdict": "LAKERS WINS", "created_at": "2026-06-12T00:00:00Z"},
+    ]
+    flips = al.supabase_flips(rows)
+    by_key = {f["key"]: f for f in flips}
+    assert "stocks:NVDA" in by_key                       # BUY → SELL flipped
+    assert by_key["stocks:NVDA"]["prev"] == "BUY NVDA"
+    assert by_key["stocks:NVDA"]["new"] == "SELL NVDA"
+    assert "stocks:AAPL" not in by_key                   # BUY → STRONG BUY same side
+    assert "sports:LAKERS" not in by_key                 # only one row → not enough history

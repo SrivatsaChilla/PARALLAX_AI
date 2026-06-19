@@ -132,6 +132,8 @@ Email goes out over SMTP when `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` / `ALERT_T
 30 16 * * 1-5  cd /path/to/PARALLAX_AI && /usr/bin/python3 alerts.py >> alerts.log 2>&1
 ```
 
+**Or run it in the cloud.** `python alerts.py --source supabase` skips the local watchlist and instead scans your recent Supabase predictions for any subject whose latest logged verdict flipped from the previous one — read-only, no LLM, no price fetches. The GitHub Action at `.github/workflows/alerts.yml` runs this on weekdays after the close; it needs the same `SUPABASE_URL`/`SUPABASE_KEY` secrets as the grader, plus the `SMTP_*`/`ALERT_TO` secrets to actually email (without them it just logs the flips). This catches flips between the analyses you (or the app) log, whereas the local `--source watchlist` mode actively re-derives a fresh verdict for each watched name.
+
 ## The files
 
 - `app.py` — the Streamlit UI
