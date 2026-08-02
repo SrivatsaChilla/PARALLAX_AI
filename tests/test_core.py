@@ -447,3 +447,23 @@ def test_supabase_flips_finds_side_changes():
     assert by_key["stocks:NVDA"]["new"] == "SELL NVDA"
     assert "stocks:AAPL" not in by_key                   # BUY → STRONG BUY same side
     assert "sports:LAKERS" not in by_key                 # only one row → not enough history
+
+
+# ─── kronos guardrails (pure) ───
+import kronos_engine as ke
+
+def test_kronos_clamp_pct():
+    assert ke._clamp_pct(-77.0, 25.0) == -25.0   # SOXL's impossible -77% day → clamped
+    assert ke._clamp_pct(90.0, 60.0) == 60.0
+    assert ke._clamp_pct(10.0, 25.0) == 10.0     # in-band values pass through
+
+def test_kronos_max_daily_move():
+    assert round(ke._max_daily_move([100, 130, 100]), 4) == 0.30   # +30% is the worst step
+    assert round(ke._max_daily_move([100, 110, 121]), 4) == 0.10
+    assert ke._max_daily_move([100]) == 0.0
+
+def test_is_leveraged_etf():
+    assert fa.is_leveraged_etf("Direxion Daily Semiconductor Bull 3X Shares") is True
+    assert fa.is_leveraged_etf("ProShares UltraPro QQQ") is True
+    assert fa.is_leveraged_etf("Apple Inc.") is False
+    assert fa.is_leveraged_etf("") is False

@@ -25,6 +25,25 @@ def _fmt_pct(value: float) -> str:
     return f"+{value:.1f}%" if value >= 0 else f"{value:.1f}%"
 
 
+# ── Physical-sanity bounds ──
+# Kronos can emit impossible outputs (e.g. a -77% single day) on extreme or
+# leveraged series. Clamp the reported horizons to realistic bands and flag the
+# forecast as unreliable when the path implies a physically impossible daily move.
+KRONOS_DAILY_LIMIT = 0.25                            # ~exchange circuit-breaker ceiling for one day
+KRONOS_HORIZON_CAP = {0: 25.0, 4: 60.0, 20: 80.0}    # max |%| by forecast-day index (1D / 1W / 1M)
+
+
+def _clamp_pct(raw: float, cap: float) -> float:
+    return max(-cap, min(cap, raw))
+
+
+def _max_daily_move(closes) -> float:
+    """Largest single-step |return| in a price path, as a fraction."""
+    c = [float(x) for x in closes]
+    moves = [abs(c[i] / c[i - 1] - 1.0) for i in range(1, len(c)) if c[i - 1]]
+    return max(moves) if moves else 0.0
+
+
 def kronos_available() -> bool:
     """True if torch + the vendored Kronos package import cleanly."""
     try:
@@ -131,7 +150,8 @@ def kronos_forecast(hist_df: pd.DataFrame, pred_len: int = PRED_LEN) -> dict:
 
     def horizon_pct(k: int) -> float:
         idx = min(k, len(closes) - 1)
-        return (closes[idx] / last_close - 1.0) * 100.0
+        raw = (closes[idx] / last_close - 1.0) * 100.0
+        return _clamp_pct(raw, KRONOS_HORIZON_CAP.get(k, 100.0))
 
     proj_1d = horizon_pct(0)
     proj_1w = horizon_pct(4)    # 5th trading day
@@ -159,9 +179,19 @@ def kronos_forecast(hist_df: pd.DataFrame, pred_len: int = PRED_LEN) -> dict:
         f"1-month {projections['one_month']} versus the last close of ${last_close:.2f}."
     )
 
+    # Flag physically impossible model output (the tell of a broken forecast on
+    # an extreme/leveraged series). Reported horizons above are already clamped.
+    max_daily = _max_daily_move([last_close] + list(closes))
+    reliable = max_daily <= KRONOS_DAILY_LIMIT
+    warning = ("" if reliable else
+               f"Kronos implied a {max_daily * 100:.0f}% single-day move — physically "
+               f"impossible, so this forecast is unreliable and shown clamped.")
+
     return {
         "projections": projections,
         "forecast_path": forecast_path,
         "last_close": round(last_close, 2),
         "summary": summary,
+        "reliable": reliable,
+        "warning": warning,
     }

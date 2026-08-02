@@ -1088,6 +1088,17 @@ def compute_technicals(stock, info: dict, hist_1y=None) -> dict:
     return result
 
 
+# Leveraged/inverse daily ETFs (SOXL, TQQQ, SQQQ, SPXL…) reset daily and decay;
+# Kronos is trained on ordinary candlesticks and mis-forecasts them badly.
+LEVERAGE_NAME_MARKERS = ("2X", "3X", "-1X", "LEVERAGED", "ULTRAPRO", "ULTRASHORT")
+
+
+def is_leveraged_etf(name: str) -> bool:
+    """True if the fund name marks it as a leveraged/inverse daily ETF."""
+    n = (name or "").upper()
+    return any(m in n for m in LEVERAGE_NAME_MARKERS)
+
+
 def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
     """Fetch live stock data + compute real technicals. Returns context dict or error dict.
 
@@ -1172,6 +1183,13 @@ def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
                     technicals["projections"]["one_day"] = k["projections"]["one_day"]
                     technicals["projections"]["one_week"] = k["projections"]["one_week"]
                     technicals["projections"]["one_month"] = k["projections"]["one_month"]
+                    if is_leveraged_etf(name):
+                        k["reliable"] = False
+                        k["warning"] = (
+                            "This is a leveraged daily ETF — Kronos isn't built for these "
+                            "(they reset daily and decay), so treat the forecast as illustrative only. "
+                            + k.get("warning", "")
+                        )
                     ctx["kronos"] = k
                     data_summary += f"\n\nKronos Neural Forecast (deep-learning model):\n{k['summary']}"
                     ctx["data_summary"] = data_summary

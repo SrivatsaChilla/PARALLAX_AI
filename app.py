@@ -580,6 +580,9 @@ if page == "NEW ANALYSIS":
             s3.markdown(step_html("done", loaded_msg), unsafe_allow_html=True)
             if ctx.get("kronos_error"):
                 H(f'<div class="warn-card">[!!] Kronos forecast unavailable — using quant projections. ({html.escape(str(ctx["kronos_error"]))})</div>')
+            _k = ctx.get("kronos")
+            if _k and not _k.get("reliable", True) and _k.get("warning"):
+                H(f'<div class="warn-card">[!!] {html.escape(_k["warning"])}</div>')
 
             col_main, col_side = st.columns([7, 3])
 
