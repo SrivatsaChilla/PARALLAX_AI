@@ -126,6 +126,8 @@ def kronos_forecast(hist_df: pd.DataFrame, pred_len: int = PRED_LEN) -> dict:
     Returns a dict with the forecast path, 1D/1W/1M projections, and a summary line.
     """
     global _FORCE_CPU
+    if hist_df is not None and not hist_df.empty:
+        hist_df = hist_df.dropna(subset=["Close"])   # Yahoo's blank current-day row
     if hist_df is None or hist_df.empty or len(hist_df) < 30:
         return {"error": "Not enough history for a Kronos forecast."}
 

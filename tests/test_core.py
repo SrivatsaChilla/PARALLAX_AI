@@ -467,3 +467,54 @@ def test_is_leveraged_etf():
     assert fa.is_leveraged_etf("ProShares UltraPro QQQ") is True
     assert fa.is_leveraged_etf("Apple Inc.") is False
     assert fa.is_leveraged_etf("") is False
+
+
+# ─── live-data regressions: blank Yahoo rows, finished NBA games, dead LLMs ───
+import types as _t
+import numpy as np
+import pandas as pd
+
+def _bars(closes, start="2026-01-02"):
+    idx = pd.bdate_range(start, periods=len(closes), tz="America/New_York")
+    return pd.DataFrame({"Close": closes}, index=idx)
+
+def test_blank_last_close_does_not_max_out_projections():
+    closes = [100 + (i % 3) for i in range(60)]
+    clean = fa.compute_technicals(None, {}, hist_1y=_bars(closes))
+    blank = fa.compute_technicals(None, {}, hist_1y=_bars(closes + [np.nan]))
+    assert blank == clean   # NaN used to pin every projection to its +cap
+
+def test_grader_waits_instead_of_grading_a_blank_close(monkeypatch):
+    # 5th trading day is blank → not gradeable yet, rather than a permanent miss.
+    hist = _bars([100, 101, 102, 103, 104, np.nan], start="2026-06-01")
+    monkeypatch.setattr(grader.yf, "Ticker", lambda t: _t.SimpleNamespace(history=lambda **k: hist))
+    row = {"target": "X", "created_at": "2026-06-01T15:00:00+00:00", "llm_verdict": "BUY X"}
+    assert grader.grade_stocks(row) is None
+
+def test_next_game_skips_finished_and_live_games(monkeypatch):
+    statuses = iter([3, 2, 1])   # final, in progress, scheduled
+    monkeypatch.setattr(fa.scoreboardv2, "ScoreboardV2", lambda **k: None)
+    monkeypatch.setattr(fa.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fa, "_extract_game_info",
+                        lambda b, t: ("label", {"status_id": next(statuses)}))
+    _, info = fa._find_next_nba_game(1)
+    assert info["status_id"] == 1
+
+def _fake_llms(monkeypatch, groq_text, gemini):
+    msg = _t.SimpleNamespace(message=_t.SimpleNamespace(content=groq_text))
+    monkeypatch.setattr(fa, "groq_client", _t.SimpleNamespace(chat=_t.SimpleNamespace(
+        completions=_t.SimpleNamespace(create=lambda **k: _t.SimpleNamespace(choices=[msg])))))
+    monkeypatch.setattr(fa, "gemini_client", _t.SimpleNamespace(
+        models=_t.SimpleNamespace(generate_content=gemini)))
+
+def test_empty_groq_reply_falls_back_and_is_not_cached(monkeypatch):
+    fa._response_cache.clear()
+    _fake_llms(monkeypatch, "", lambda **k: _t.SimpleNamespace(text="from gemini"))
+    assert fa.generate("p") == "from gemini"
+    assert fa._cache_get("p") == "from gemini"
+
+def test_debate_survives_a_retired_gemini_model(monkeypatch):
+    def _gone(**k):
+        raise fa.genai_errors.ClientError(404, {"error": {"message": "model retired"}})
+    _fake_llms(monkeypatch, "Groq says buy.", _gone)
+    assert fa.call_debate_agent("p", "Bull") == "Groq says buy."

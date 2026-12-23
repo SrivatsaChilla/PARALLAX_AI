@@ -34,13 +34,13 @@ from groq import Groq, RateLimitError as GroqRateLimitError
 
 from supabase import create_client
 from nba_api.stats.static import teams as nba_teams_static
-from nba_api.stats.endpoints import scoreboardv2, teamgamelog
+from nba_api.stats.endpoints import scoreboardv2, teamgamelog, teamgamelogs
 
 load_dotenv()
 
 # ─── MODELS & CLIENTS ───
-GROQ_MODEL        = "meta-llama/llama-4-scout-17b-16e-instruct"
-GEMINI_MODEL      = "gemini-2.0-flash"
+GROQ_MODEL        = "openai/gpt-oss-120b"
+GEMINI_MODEL      = "gemini-3.5-flash-lite"
 GEMINI_DEBATE_MODEL = "gemini-2.5-flash"
 
 _gemini_key = os.environ.get("GEMINI_API_KEY")
@@ -72,9 +72,14 @@ def _call_groq(prompt, max_tokens, temperature):
     resp = groq_client.chat.completions.create(
         model=GROQ_MODEL,
         messages=[{"role": "user", "content": prompt}],
-        max_tokens=max_tokens, temperature=temperature,
+        # gpt-oss spends hidden reasoning tokens out of max_tokens; without the
+        # headroom, short replies come back empty.
+        max_tokens=max_tokens + 512, reasoning_effort="low", temperature=temperature,
     )
-    return resp.choices[0].message.content
+    text = resp.choices[0].message.content
+    if not text:
+        raise RuntimeError("Groq returned an empty reply")
+    return text
 
 
 def _call_gemini(prompt, max_tokens, temperature):
@@ -117,6 +122,8 @@ def generate(prompt: str, max_tokens: int = 400, temperature: float = 0.4) -> st
         try:
             print("   🔵 Using Gemini (fallback)...")
             text = _call_gemini(prompt, max_tokens, temperature).text
+            if not text:
+                raise RuntimeError("Gemini returned an empty reply")
             _cache_put(prompt, text)
             return text
         except Exception as e:
@@ -615,7 +622,7 @@ def _prepare_debate_prompt(prompt: str, depth_mode: str, is_judge: bool) -> tupl
 def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
                       depth_mode: str = "regular") -> str:
     """Fire a debate-agent prompt. Tries Gemini 2.5 Flash first for quality,
-    falls back to Groq (Llama 4) if Gemini is rate-limited."""
+    falls back to Groq (gpt-oss-120b) if Gemini is rate-limited."""
     is_judge = _is_judge_label(label)
     prepared_prompt, suggested_tokens, temp = _prepare_debate_prompt(prompt, depth_mode, is_judge)
     if is_judge:
@@ -626,7 +633,7 @@ def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
         max_tokens = min(max_tokens, suggested_tokens)
 
     # ── Try Gemini 2.5 Flash (preferred for debate quality) ──
-    for attempt in range(2 if gemini_client else 0):
+    if gemini_client:
         try:
             # Disable thinking — Gemini 2.5 counts thinking tokens against
             # max_output_tokens, which truncated short debate replies mid-sentence.
@@ -637,44 +644,36 @@ def call_debate_agent(prompt: str, label: str, max_tokens: int = 512,
                     thinking_config=types.ThinkingConfig(thinking_budget=0)),
             )
             text = resp.text
+            if not text:
+                raise RuntimeError("empty reply")
             print(f"   ✅ {label} responded via Gemini ({depth_mode}, {max_tokens}tok).")
             return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
-        except genai_errors.ClientError as e:
-            if e.code == 429:
-                if attempt == 0:
-                    print(f"   ⚠️ {label} Gemini 429 — falling back to Groq...")
-                    break  # fall through to Groq
-                else:
-                    break
-            else:
-                raise
+        except Exception as e:   # rate limit, outage or retired model
+            print(f"   ⚠️ {label} Gemini failed ({e}) — falling back to Groq...")
 
-    # ── Fallback: Groq (Llama 4) ──
+    # ── Fallback: Groq (gpt-oss-120b) ──
     if groq_client:
         try:
             print(f"   🔄 {label} using Groq fallback...")
-            resp = groq_client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[{"role": "user", "content": prepared_prompt}],
-                max_tokens=max_tokens, temperature=temp,
-            )
-            text = resp.choices[0].message.content
+            text = _call_groq(prepared_prompt, max_tokens, temp)
             print(f"   ✅ {label} responded via Groq ({depth_mode}, {max_tokens}tok).")
             return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
         except Exception as e:
             print(f"   ⚠️ {label} Groq also failed: {e}")
 
-    # ── Last resort: Gemini 2.0 Flash (different model, different quota) ──
+    # ── Last resort: GEMINI_MODEL (different model, different quota) ──
     if gemini_client:
         try:
-            print(f"   🔄 {label} trying Gemini 2.0 Flash as last resort...")
+            print(f"   🔄 {label} trying {GEMINI_MODEL} as last resort...")
             resp = gemini_client.models.generate_content(
                 model=GEMINI_MODEL, contents=prepared_prompt,
                 config=types.GenerateContentConfig(
                     temperature=temp, max_output_tokens=max_tokens),
             )
             text = resp.text
-            print(f"   ✅ {label} responded via Gemini 2.0 Flash.")
+            if not text:
+                raise RuntimeError("empty reply")
+            print(f"   ✅ {label} responded via {GEMINI_MODEL}.")
             return text if is_judge or depth_mode == "deep" else _complete_sentences(text, 2)
         except Exception as e:
             print(f"   ❌ {label} all providers failed: {e}")
@@ -972,7 +971,11 @@ def compute_technicals(stock, info: dict, hist_1y=None) -> dict:
         except Exception:
             return result
 
-    if hist_1y.empty or len(hist_1y) < 20:
+    # Yahoo can return a blank row for the current day. One NaN poisons the drift,
+    # and min(cap, nan) then reports every projection at its maximum.
+    if not hist_1y.empty:
+        hist_1y = hist_1y.dropna(subset=["Close"])
+    if len(hist_1y) < 20:
         return result
 
     closes = hist_1y["Close"].values
@@ -1139,7 +1142,7 @@ def prepare_stocks_context(ticker: str, engine: str = "quant") -> dict:
         # One ~1y history fetch, reused for the technicals and sliced to its
         # tail for the ~30-day chart — avoids re-downloading a subset (1mo ⊂ 1y).
         hist_1y = stock.history(period="1y")
-        hist = hist_1y.tail(22) if not hist_1y.empty else hist_1y
+        hist = hist_1y.dropna(subset=["Close"]).tail(22) if not hist_1y.empty else hist_1y
         price_history = [
             {"Date": idx.strftime("%Y-%m-%d"), "Close": round(row["Close"], 2), "Volume": int(row["Volume"])}
             for idx, row in hist.iterrows()
@@ -1364,7 +1367,7 @@ def _extract_game_info(board, team_id: int) -> tuple[str, dict]:
     v_abbr = ls.loc[ls["TEAM_ID"] == visitor_id, "TEAM_ABBREVIATION"].values
     matchup = f"{v_abbr[0] if len(v_abbr) else '?'} @ {h_abbr[0] if len(h_abbr) else '?'}"
     sr = so[so["GAME_ID"] == r["GAME_ID"]]
-    series = (f"Series: {sr.iloc[0].get('HOME_TEAM_WINS','?')}-{sr.iloc[0].get('VISITOR_TEAM_WINS','?')}"
+    series = (f"Series: {sr.iloc[0].get('HOME_TEAM_WINS','?')}-{sr.iloc[0].get('HOME_TEAM_LOSSES','?')}"
               if not sr.empty else "Series record unavailable")
     game_date = str(r.get("GAME_DATE_EST", ""))[:10]
     info = {
@@ -1375,6 +1378,7 @@ def _extract_game_info(board, team_id: int) -> tuple[str, dict]:
         "opponent_name": opponent.get("full_name", "Unknown opponent"),
         "opponent_abbr": opponent.get("abbreviation", "?"),
         "status": str(r.get("GAME_STATUS_TEXT", "")),
+        "status_id": int(r["GAME_STATUS_ID"]),   # 1 scheduled, 2 live, 3 final
         "matchup": matchup,
     }
     return f"{matchup} | Tip-off: {info['status']} | {series}", info
@@ -1387,7 +1391,7 @@ def _find_next_nba_game(team_id: int, lookahead_days: int = 14) -> tuple[str, di
         try:
             board = scoreboardv2.ScoreboardV2(game_date=game_date.strftime("%Y-%m-%d"), league_id='00', timeout=NBA_API_TIMEOUT)
             label, info = _extract_game_info(board, team_id)
-            if info:
+            if info and info["status_id"] == 1:   # never "predict" a started game
                 when = "Today" if offset == 0 else game_date.strftime("%b %d")
                 return f"{when}: {label}", info
         except Exception as e:
@@ -1467,19 +1471,21 @@ def prepare_nba_context(subject: str) -> dict:
     season_str = _nba_season_for_today()
 
     try:
-        log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Playoffs', timeout=NBA_API_TIMEOUT)
+        # TeamGameLogs, not TeamGameLog: only the plural endpoint has PLUS_MINUS,
+        # which the opponent's score is derived from.
+        log = teamgamelogs.TeamGameLogs(team_id_nullable=team_id, season_nullable=season_str, season_type_nullable='Playoffs', timeout=NBA_API_TIMEOUT)
         df = log.get_data_frames()[0]
         if df.empty:
-            log = teamgamelog.TeamGameLog(team_id=team_id, season=season_str, season_type_all_star='Regular Season', timeout=NBA_API_TIMEOUT)
+            log = teamgamelogs.TeamGameLogs(team_id_nullable=team_id, season_nullable=season_str, season_type_nullable='Regular Season', timeout=NBA_API_TIMEOUT)
             df = log.get_data_frames()[0]
             season_label = "Regular Season"
         else:
             season_label = "Playoffs"
         for _, g in df[(df["WL"].isin(["W", "L"])) & (df["PTS"] > 0)].head(5).iterrows():
-            pts, pm = int(g.get("PTS", 0)), int(g.get("PLUS_MINUS", 0))
+            pts, pm = int(g["PTS"]), int(g["PLUS_MINUS"])
             opp = pts - pm
             game_log_data.append({
-                "Date": g.get("GAME_DATE", ""), "Matchup": g.get("MATCHUP", ""),
+                "Date": g.get("GAME_DATE", "")[:10], "Matchup": g.get("MATCHUP", ""),
                 "W/L": g.get("WL", "?"), "Team_PTS": pts, "Opp_PTS": opp,
                 "Total_PTS": pts + opp, "AST": int(g.get("AST", 0)),
                 "REB": int(g.get("REB", 0)),

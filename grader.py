@@ -182,7 +182,8 @@ def grade_stocks(row: dict) -> Optional[bool]:
         # Wide calendar window to cover weekends/holidays within the horizon.
         start = pred_date - timedelta(days=3)
         end = pred_date + timedelta(days=horizon + 12)
-        hist = stock.history(start=start.isoformat(), end=end.isoformat())
+        # Yahoo can return a blank row for the current day; it must not be graded.
+        hist = stock.history(start=start.isoformat(), end=end.isoformat()).dropna(subset=["Close"])
 
         if hist.empty or len(hist) < 2:
             print(f"   ⏳ Not enough price data yet for {ticker}")

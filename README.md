@@ -38,7 +38,7 @@ Kronos is stocks-only (it's a candlestick model), so the option doesn't show up 
 | Live stock data | yfinance |
 | Live NBA data | nba_api |
 | News | Yahoo Finance + Google News RSS |
-| LLM (debate + judge) | Gemini 2.5 Flash, with Groq Llama 4 and Gemini 2.0 Flash as fallbacks |
+| LLM (debate + judge) | Gemini 2.5 Flash, with Groq gpt-oss-120b and Gemini 3.5 Flash-Lite as fallbacks |
 | Neural forecast (optional) | Kronos-small, an open candlestick model (PyTorch) — only loads in Kronos mode |
 | Stored predictions | Supabase (optional) |
 | Email alerts | SMTP (optional) — verdict-flip notifications |
