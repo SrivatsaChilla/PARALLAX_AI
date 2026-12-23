@@ -257,6 +257,7 @@ def render_nba_chart(ctx):
     fig.add_trace(go.Bar(x=df["Date"],y=df["Opp_PTS"],name="OPPONENT",marker_color="rgba(255,255,255,0.06)"))
     fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[at],marker_color="rgba(56,189,248,0.15)",marker_line=dict(color="#38bdf8",width=1.5),showlegend=False))
     fig.add_trace(go.Bar(x=["NEXT (PROJ)"],y=[ao],marker_color="rgba(255,255,255,0.03)",marker_line=dict(color="rgba(255,255,255,0.1)",width=1.5),showlegend=False))
+    fig.update_xaxes(type="category")   # ISO dates would otherwise drop the "NEXT (PROJ)" bar
     fig.add_hline(y=at+ao,line_dash="dash",line_color="#a1a1aa",
         annotation_text=f"O/U {at+ao:.0f}",annotation_position="top left",
         annotation_font=dict(color="#a1a1aa",size=11,family="JetBrains Mono"))
